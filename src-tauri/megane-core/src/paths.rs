@@ -65,7 +65,6 @@ fn io_err(e: std::io::Error) -> ToolError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::fs;
 
     #[test]
     fn plain_relative_path_is_joined() {
@@ -111,6 +110,7 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn symlink_to_outside_is_rejected() {
+        use std::fs;
         let root = tempfile::tempdir().unwrap();
         let outside_dir = tempfile::tempdir().unwrap();
         fs::write(outside_dir.path().join("secret.txt"), "x").unwrap();
