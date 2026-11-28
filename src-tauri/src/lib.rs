@@ -11,6 +11,7 @@ use tauri::{Emitter, Manager, State};
 
 pub mod ai;
 pub mod privileged;
+pub mod screen;
 pub mod secrets;
 pub mod settings;
 
@@ -30,6 +31,8 @@ struct AppState {
     consent: Mutex<Option<TrustStore>>,
     /// アプリのデータ領域
     app_data: Mutex<Option<PathBuf>>,
+    /// ピンの確認の印（D-27。アプリのデータ領域）
+    marks: Mutex<Option<megane_core::notes::MarkStore>>,
     /// アプリ内 AI との会話（1つ。送信中はロックで排他する）
     conv: Mutex<Conversation>,
 }
@@ -205,6 +208,198 @@ fn ai_limits_set(state: State<'_, AppState>, limits: Limits) -> Result<Limits, T
     s.ai_limits = limits.clamped();
     settings::save(&dir, &s).map_err(|e| ToolError::new("io_error", e.to_string()))?;
     Ok(s.ai_limits)
+}
+
+fn current_ctx(state: &AppState) -> Result<megane_core::Context, ToolError> {
+    state
+        .ctx
+        .lock()
+        .ok()
+        .and_then(|c| c.clone())
+        .ok_or_else(|| ToolError::new("no_project", "プロジェクトが開かれていない"))
+}
+
+fn with_marks<T>(
+    state: &AppState,
+    f: impl FnOnce(&mut megane_core::notes::MarkStore) -> T,
+) -> Result<T, ToolError> {
+    let mut m = state
+        .marks
+        .lock()
+        .map_err(|_| ToolError::new("internal", "確認の印を読めない"))?;
+    let m = m
+        .as_mut()
+        .ok_or_else(|| ToolError::new("internal", "確認の印を読めない"))?;
+    Ok(f(m))
+}
+
+fn io_tool(e: std::io::Error) -> ToolError {
+    ToolError::new("io_error", e.to_string())
+}
+
+/// ピンの一覧。照合の結果（D-17）と確認の印（D-27）を添える。
+#[tauri::command]
+fn pins_list(state: State<'_, AppState>) -> Result<Vec<Value>, ToolError> {
+    use megane_core::notes;
+    let ctx = current_ctx(&state)?;
+    let pins = notes::list(&ctx.root);
+    with_marks(&state, |m| {
+        pins.iter()
+            .map(|p| {
+                serde_json::json!({
+                    "pin": p,
+                    "located": notes::locate(&ctx, p),
+                    "confirmed": m.is_confirmed(&ctx.root, p),
+                })
+            })
+            .collect()
+    })
+}
+
+/// 利用者がピンを留める。利用者の操作なので、その場で確認済みにする。
+#[tauri::command]
+fn pin_add(
+    state: State<'_, AppState>,
+    path: String,
+    start_line: usize,
+    end_line: usize,
+    memo: String,
+) -> Result<Value, ToolError> {
+    use megane_core::notes;
+    let ctx = current_ctx(&state)?;
+    let pin = notes::add(
+        &ctx,
+        &path,
+        start_line,
+        end_line,
+        &memo,
+        notes::Origin::User,
+        now_secs(),
+    )?;
+    with_marks(&state, |m| m.confirm(&ctx.root, &pin))?.map_err(io_tool)?;
+    Ok(serde_json::json!(pin))
+}
+
+/// メモを書き換える（利用者の操作なので確認済みにし直す）。位置がずれていれば、ずれた先に合わせる。
+#[tauri::command]
+fn pin_update(state: State<'_, AppState>, id: String, memo: String) -> Result<Value, ToolError> {
+    use megane_core::notes;
+    let ctx = current_ctx(&state)?;
+    let pin = notes::update(&ctx.root, &id, |p| {
+        p.memo = memo.trim().to_string();
+        if let notes::Located::Moved {
+            start_line,
+            end_line,
+        } = notes::locate(&ctx, p)
+        {
+            p.start_line = start_line;
+            p.end_line = end_line;
+        }
+    })?;
+    with_marks(&state, |m| m.confirm(&ctx.root, &pin))?.map_err(io_tool)?;
+    Ok(serde_json::json!(pin))
+}
+
+/// 未確認のピン（AI が足した・リポジトリに同梱された）を、利用者が確かめて確認済みにする。
+#[tauri::command]
+fn pin_confirm(state: State<'_, AppState>, id: String) -> Result<(), ToolError> {
+    use megane_core::notes;
+    let ctx = current_ctx(&state)?;
+    let pin = notes::list(&ctx.root)
+        .into_iter()
+        .find(|p| p.id == id)
+        .ok_or_else(|| ToolError::new("not_found", "そのピンは無い"))?;
+    with_marks(&state, |m| m.confirm(&ctx.root, &pin))?.map_err(io_tool)
+}
+
+#[tauri::command]
+fn pin_remove(state: State<'_, AppState>, id: String) -> Result<(), ToolError> {
+    let ctx = current_ctx(&state)?;
+    megane_core::notes::remove(&ctx.root, &id)?;
+    with_marks(&state, |m| m.forget(&ctx.root, &id))?.map_err(io_tool)
+}
+
+/// 依頼文の根拠の候補: チャットの出どころのある引用と、ピン（確認済みかどうかを添える）。
+#[tauri::command]
+fn handoff_sources(state: State<'_, AppState>) -> Result<Value, ToolError> {
+    use megane_core::{citations::Provenance, notes};
+    let ctx = current_ctx(&state)?;
+    let ex = megane_core::exclusion::Exclusion::default();
+    let mut seen = std::collections::BTreeSet::new();
+    let cites: Vec<Value> = state
+        .conv
+        .try_lock()
+        .map_err(|_| ToolError::new("busy", "応答の途中"))?
+        .citations
+        .iter()
+        .filter(|c| c.provenance == Provenance::Supported && !ex.is_excluded(&c.citation.path))
+        .filter(|c| {
+            seen.insert((
+                c.citation.path.clone(),
+                c.citation.start_line,
+                c.citation.end_line,
+            ))
+        })
+        .filter_map(|c| {
+            let (_, text) = megane_core::files::read_text(&ctx, &c.citation.path).ok()?;
+            let (s, e, excerpt) =
+                notes::excerpt_of(&text, c.citation.start_line, c.citation.end_line)?;
+            Some(serde_json::json!({
+                "path": c.citation.path, "start_line": s, "end_line": e,
+                "excerpt": excerpt, "note": "", "source": "chat",
+            }))
+        })
+        .collect();
+    let pins = pins_list(state)?;
+    Ok(serde_json::json!({ "citations": cites, "pins": pins }))
+}
+
+/// 依頼文を作る（GUI だけ。D-23）。根拠に未確認のピンが混じっていれば断る。
+#[tauri::command]
+fn handoff_build(
+    state: State<'_, AppState>,
+    input: megane_core::handoff::HandoffInput,
+) -> Result<megane_core::handoff::Handoff, ToolError> {
+    use megane_core::notes;
+    let ctx = current_ctx(&state)?;
+    let pins = notes::list(&ctx.root);
+    with_marks(&state, |m| {
+        for e in input.evidence.iter().filter(|e| e.source == "pin") {
+            let ok = pins.iter().any(|p| {
+                p.path == e.path
+                    && p.excerpt == e.excerpt
+                    && p.memo == e.note.trim()
+                    && m.is_confirmed(&ctx.root, p)
+            });
+            if !ok {
+                return Err(ToolError::new(
+                    "unconfirmed",
+                    format!(
+                        "{}:{} のピンは確認済みでないので、依頼文に入れない",
+                        e.path, e.start_line
+                    ),
+                ));
+            }
+        }
+        Ok(())
+    })??;
+    megane_core::handoff::build(&state.registry, &ctx, &input)
+}
+
+/// 依頼文を `.megane/handoff/` に保存する。保存先を返す。
+#[tauri::command]
+fn handoff_save(state: State<'_, AppState>, markdown: String) -> Result<String, ToolError> {
+    let ctx = current_ctx(&state)?;
+    let store = megane_core::store::StateStore::open(&ctx.root).map_err(io_tool)?;
+    let rel = format!(".megane/handoff/{}.md", now_secs());
+    store
+        .with_lock(|dir| {
+            let d = dir.join("handoff");
+            std::fs::create_dir_all(&d)?;
+            std::fs::write(ctx.root.join(&rel), &markdown)
+        })
+        .map_err(io_tool)?;
+    Ok(rel)
 }
 
 #[tauri::command]
@@ -402,7 +597,11 @@ pub fn run() {
     let cwd = std::env::current_dir().ok();
     let root = pick_root(arg.as_deref(), env.as_deref(), cwd.as_deref());
     let state = AppState {
-        registry: default_registry(),
+        registry: {
+            let mut reg = default_registry();
+            screen::register(&mut reg);
+            reg
+        },
         ctx: Mutex::new(root.map(Context::new)),
         started,
         measure: std::env::var_os("MEGANE_MEASURE").is_some(),
@@ -410,6 +609,7 @@ pub fn run() {
         approved: Mutex::new(Default::default()),
         trust: Mutex::new(None),
         consent: Mutex::new(None),
+        marks: Mutex::new(None),
         app_data: Mutex::new(None),
         conv: Mutex::new(Conversation::default()),
     };
@@ -418,10 +618,19 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
         .setup(|app| {
+            let handle = app.handle().clone();
+            screen::connect(Box::new(move |at| {
+                let _ = handle.emit("ai-open", at);
+            }));
             let dir = app.path().app_data_dir()?;
             let st = app.state::<AppState>();
             if let Ok(mut t) = st.trust.lock() {
                 *t = Some(TrustStore::open(dir.join("trust.json")));
+            }
+            if let Ok(mut m) = st.marks.lock() {
+                *m = Some(megane_core::notes::MarkStore::open(
+                    dir.join("pin_marks.json"),
+                ));
             }
             if let Ok(mut c) = st.consent.lock() {
                 *c = Some(TrustStore::open(dir.join("send_consent.json")));
@@ -440,6 +649,14 @@ pub fn run() {
             ai_set_key,
             ai_models,
             ai_reset,
+            pins_list,
+            pin_add,
+            pin_update,
+            pin_confirm,
+            pin_remove,
+            handoff_sources,
+            handoff_build,
+            handoff_save,
             ai_limits_get,
             ai_limits_set,
             ai_send,

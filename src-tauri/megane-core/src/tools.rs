@@ -265,6 +265,35 @@ pub fn default_registry() -> Registry {
         },
         crate::relations::type_hierarchy_tool,
     );
+    reg.register(
+        ToolSpec {
+            name: "list_notes".into(),
+            group: Group::Record,
+            description: "ピン（位置・抜粋・メモ）と、今のファイルとの照合（same / moved / changed / missing）を返す".into(),
+            input_schema: json!({ "type": "object", "properties": {} }),
+        },
+        crate::notes::list_notes_tool,
+    );
+    reg.register(
+        ToolSpec {
+            name: "add_note".into(),
+            group: Group::Record,
+            description:
+                "位置をピンで留めてメモを添える。AI が足したピンは利用者が確認するまで未確認になる"
+                    .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "ルートからの相対パス" },
+                    "start_line": { "type": "integer", "minimum": 1 },
+                    "end_line": { "type": "integer", "minimum": 1 },
+                    "memo": { "type": "string", "maxLength": 2000 }
+                },
+                "required": ["path", "start_line"]
+            }),
+        },
+        crate::notes::add_note_tool,
+    );
     reg
 }
 

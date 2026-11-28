@@ -11,7 +11,16 @@ const PREFERRED = [
   'openai/gpt-4o-mini',
 ];
 
-export function createChat({ root, invoke, listen, openLocation, editorContext, status }) {
+export function createChat({
+  root,
+  invoke,
+  listen,
+  openLocation,
+  editorContext,
+  status,
+  addPin,
+  openHandoff,
+}) {
   const d = document;
   const log = el(d, 'div', { class: 'chat-log' });
   const input = el(d, 'textarea', { class: 'chat-input' });
@@ -21,11 +30,15 @@ export function createChat({ root, invoke, listen, openLocation, editorContext, 
   const model = el(d, 'select', { class: 'chat-model' });
   model.setAttribute('aria-label', 'モデル');
   const reset = el(d, 'button', {}, ['新しい会話']);
+  const handoff = el(d, 'button', {}, ['依頼文']);
+  handoff.title = '開発用 AI への依頼文を作る（v h）';
+  handoff.addEventListener('click', () => openHandoff());
   const meta = el(d, 'span', { class: 'muted chat-meta' });
   const head = el(d, 'div', { class: 'chat-head' }, [
     el(d, 'span', { class: 'panel-title' }, ['AI と相談']),
     meta,
     model,
+    handoff,
     reset,
   ]);
   const foot = el(d, 'div', { class: 'chat-foot' }, [input, send]);
@@ -124,6 +137,15 @@ export function createChat({ root, invoke, listen, openLocation, editorContext, 
     return b;
   }
 
+  /** 引用をピンにする（利用者の操作なので確認済みになる）。 */
+  function pinButton(c) {
+    const b = el(d, 'button', { class: 'cite-pin' }, ['📌']);
+    b.title = `${c.text} をピンにする`;
+    b.setAttribute('aria-label', b.title);
+    b.addEventListener('click', () => addPin(c.path, c.start_line, c.end_line));
+    return b;
+  }
+
   function renderAnswer(r) {
     const body = current.body;
     body.replaceChildren(
@@ -136,7 +158,7 @@ export function createChat({ root, invoke, listen, openLocation, editorContext, 
       current.box.append(
         el(d, 'div', { class: 'sources' }, [
           el(d, 'span', { class: 'muted' }, ['出典 ']),
-          ...sources.map(citeButton),
+          ...sources.flatMap((c) => [citeButton(c), pinButton(c)]),
         ]),
       );
     }

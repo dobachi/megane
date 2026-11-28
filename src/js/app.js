@@ -11,6 +11,9 @@ import { graphToRows } from './core/hierarchy.js';
 import { createEditor } from './features/editor.js';
 import { createChat } from './features/chat.js';
 import { openSettings } from './features/settings.js';
+import { createPins } from './features/pins.js';
+import { openHandoff } from './features/handoff.js';
+import { pinRange } from './core/pinview.js';
 import { move, feedCount, MOTIONS } from './core/motions.js';
 import { loadCursor, storeCursor, cursorLabel } from './core/prefs.js';
 
@@ -154,11 +157,25 @@ async function openLocation(loc, { record = true } = {}) {
 
 let chat = null;
 
+let pins = null;
+
+function ensurePins() {
+  if (!pins)
+    pins = createPins({
+      root: $('pins'),
+      invoke: state.invoke,
+      openLocation: (loc) => openLocation(loc),
+      status,
+    });
+  return pins;
+}
+
 function showPane(which) {
-  $('analysis').hidden = which !== 'analysis';
-  $('chat').hidden = which !== 'chat';
-  $('tab-analysis').classList.toggle('on', which === 'analysis');
-  $('tab-chat').classList.toggle('on', which === 'chat');
+  for (const name of ['analysis', 'pins', 'chat']) {
+    $(name).hidden = which !== name;
+    $(`tab-${name}`).classList.toggle('on', which === name);
+  }
+  if (which === 'pins') ensurePins().refresh();
   if (which === 'chat' && !chat) {
     chat = createChat({
       root: $('chat'),
@@ -167,8 +184,31 @@ function showPane(which) {
       openLocation: (loc) => openLocation(loc),
       editorContext,
       status,
+      addPin: (path, start, end) => {
+        showPane('pins');
+        ensurePins().add(path, start, end);
+      },
+      openHandoff: showHandoff,
     });
   }
+}
+
+/** 今の行（選択があれば選択の行）をピンにする。 */
+function pinHere() {
+  const at = here();
+  if (!at) return status('ファイルを開いてからピンにする', true);
+  const r = pinRange(at, editor.selection());
+  showPane('pins');
+  ensurePins().add(at.path, r.start, r.end);
+}
+
+function showHandoff() {
+  const at = here();
+  openHandoff({
+    invoke: state.invoke,
+    target: at ? { path: at.path, line: at.line, col: at.col } : null,
+    status,
+  });
 }
 
 /** AI に添える文脈（FR-39）。ファイルを開いていなければ添えない。 */
@@ -569,6 +609,9 @@ const ACTIONS = {
   },
   'view:keyguide': () => setKeyguide(!state.keyguide),
   'view:settings': showSettings,
+  'view:pins': () => showPane('pins'),
+  'handoff:open': showHandoff,
+  'pin:add': pinHere,
   ...Object.fromEntries(MOTIONS.map((m) => [`move:${m}`, (count) => moveCursor(m, count)])),
   'copy:path': () => state.path && copy(state.path),
   'copy:location': () => {
@@ -600,7 +643,7 @@ function onKeyDown(ev) {
     }
     return;
   }
-  if (document.querySelector('.dialog.settings')) return;
+  if (document.querySelector('.dialog.settings, .dialog.handoff')) return;
   const key = normalizeKey(ev);
   const mode = modeFor(ev.target, state.mode);
   // Vim 風の回数（5j など）。二打鍵の途中でも受ける（5gg）
@@ -672,6 +715,21 @@ async function start() {
     b.addEventListener('click', () => showHierarchy(b.dataset.dir));
   }
   $('tab-analysis').addEventListener('click', () => showPane('analysis'));
+  $('tab-pins').addEventListener('click', () => showPane('pins'));
+  // AI がピンを足したかもしれないので、回答のたびに一覧を読み直す
+  window.__TAURI__?.event?.listen('ai-done', () => pins?.refresh());
+  // AI が位置を開いて強調する（FR-13）。未保存の変更があれば openLocation が止める
+  window.__TAURI__?.event?.listen('ai-open', async (ev) => {
+    const at = ev.payload;
+    // AI の操作で未保存の変更を捨てない（2回開かれても「破棄して進む」にしない）
+    if (at.path !== state.path && editor.isDirty())
+      return status(
+        `AI が ${at.path}:${at.line} を開こうとした。未保存の変更があるので開かない`,
+        true,
+      );
+    await openLocation({ path: at.path, line: at.line, col: 1 });
+    if (state.path === at.path) editor.selectLines(at.line, at.end_line);
+  });
   $('tab-chat').addEventListener('click', ACTIONS['ai:chat']);
 
   await refreshProject();
@@ -696,10 +754,13 @@ async function start() {
   if (hint?.open) {
     const [path, line] = hint.open.split(':');
     await openLocation({ path, line: Number(line) || 1, col: 1 });
-    if (hint.panel && !['chat', 'settings'].includes(hint.panel)) await showHierarchy(hint.panel);
+    if (hint.panel && !['chat', 'settings', 'pins', 'handoff'].includes(hint.panel))
+      await showHierarchy(hint.panel);
   }
   if (hint?.panel === 'chat') ACTIONS['ai:chat']();
   if (hint?.panel === 'settings') showSettings();
+  if (hint?.panel === 'pins') showPane('pins');
+  if (hint?.panel === 'handoff') showHandoff();
   // 起動時間の計測（H-08）。計測時以外は Rust 側で何もしない
   invoke('mark_ready').catch(() => {});
 }

@@ -13,7 +13,7 @@ use serde_json::{json, Value};
 use std::collections::BTreeMap;
 
 /// アプリ内 AI に渡す道具の組（DESIGN §4）。画面操作は別に足す。
-pub const AI_GROUPS: &[Group] = &[Group::Analysis];
+pub const AI_GROUPS: &[Group] = &[Group::Analysis, Group::Record, Group::Screen];
 /// 道具の結果として AI に渡す文字数の上限（大きすぎる結果は切る）。
 const MAX_TOOL_CHARS: usize = 20_000;
 
@@ -175,6 +175,8 @@ fn total_tokens(u: &Value) -> u64 {
 pub struct Conversation {
     pub messages: Vec<Value>,
     pub ranges: Vec<ContentRange>,
+    /// これまでの回答の引用（依頼文の根拠の候補。FR-22）
+    pub citations: Vec<CheckedCitation>,
 }
 
 /// エディタの文脈（FR-39）。選択範囲の本文は送信除外を通してから渡す。
@@ -426,7 +428,8 @@ pub fn run_turn(
                 provenance,
             }
         })
-        .collect();
+        .collect::<Vec<_>>();
+    conv.citations.extend(checked.iter().cloned());
     Ok(TurnResult {
         answer,
         citations: checked,

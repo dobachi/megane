@@ -100,6 +100,16 @@ export function createEditor(parent, { onCursor } = {}) {
       });
       view.focus();
     },
+    /** 行の範囲を選択して見せる（AI が示した箇所の強調。FR-13）。 */
+    selectLines(start, end) {
+      const doc = view.state.doc;
+      const a = doc.line(Math.min(Math.max(1, start), doc.lines));
+      const b = doc.line(Math.min(Math.max(start, end), doc.lines));
+      view.dispatch({
+        selection: { anchor: a.from, head: b.to },
+        effects: EditorView.scrollIntoView(a.from, { y: 'center' }),
+      });
+    },
     /** 行の配列（Vim 風の移動の計算に使う）。 */
     lines: () => view.state.doc.toString().split('\n'),
     /** 画面に見えている行数。 */

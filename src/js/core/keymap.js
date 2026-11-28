@@ -20,6 +20,7 @@ const SINGLES = {
   e: { action: 'mode:edit', label: '編集モード' },
   '?': { action: 'help:open', label: 'ヘルプ' },
   a: { action: 'ai:chat', label: 'AI と相談' },
+  m: { action: 'pin:add', label: 'ピン留め' },
 };
 
 /**
@@ -67,6 +68,8 @@ const PREFIXES = {
       t: { action: 'view:theme', label: 'テーマ切替' },
       k: { action: 'view:keyguide', label: 'キーガイド' },
       s: { action: 'view:settings', label: '設定' },
+      p: { action: 'view:pins', label: 'ピン一覧' },
+      h: { action: 'handoff:open', label: '依頼文' },
     },
   },
   y: {

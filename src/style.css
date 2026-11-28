@@ -743,3 +743,144 @@ button:disabled {
   overflow: hidden;
   text-overflow: ellipsis;
 }
+
+/* ---- ピン ---- */
+.pin-list {
+  flex: 1;
+  overflow: auto;
+  margin: 0;
+  padding: 6px 0;
+  list-style: none;
+}
+.pin {
+  padding: 8px 14px;
+  border-bottom: 1px solid var(--line);
+}
+.pin-top {
+  display: flex;
+  gap: 6px;
+  align-items: center;
+  flex-wrap: wrap;
+}
+.pin-loc {
+  border: none;
+  background: none;
+  padding: 0;
+  color: var(--accent);
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.pin .badge {
+  margin-left: 0;
+}
+.badge.warn {
+  color: var(--warn);
+}
+.pin-code {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  color: var(--fg2);
+  margin-top: 3px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.pin-memo {
+  margin-top: 4px;
+  font-size: 12.5px;
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.pin-memo-edit {
+  width: 100%;
+  min-height: 54px;
+  margin-top: 4px;
+  background: var(--input);
+  color: var(--fg);
+  border: 1px solid var(--ctl);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 4px 6px;
+  box-sizing: border-box;
+}
+.pin-actions {
+  display: flex;
+  gap: 4px;
+  margin-top: 6px;
+}
+.pin-actions button {
+  height: 24px;
+  padding: 0 8px;
+  font-size: 11.5px;
+}
+.pin-empty {
+  padding: 12px 14px;
+}
+.cite-pin {
+  height: auto;
+  padding: 0 3px;
+  border: none;
+  background: none;
+  font-size: 11px;
+}
+
+/* ---- 依頼文 ---- */
+.dialog.handoff {
+  width: 760px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 60px);
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 14px;
+}
+.handoff-body {
+  overflow: auto;
+  padding: 0 16px;
+}
+.handoff-row {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  margin-top: 10px;
+  font-size: 12px;
+}
+.handoff-text,
+.handoff-out {
+  background: var(--input);
+  color: var(--fg);
+  border: 1px solid var(--ctl);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 5px 7px;
+  resize: vertical;
+}
+.handoff-out {
+  width: 100%;
+  box-sizing: border-box;
+  min-height: 260px;
+  margin-top: 10px;
+  font-family: var(--mono);
+  font-size: 12px;
+}
+.handoff-check {
+  display: flex;
+  gap: 6px;
+  align-items: baseline;
+  margin-top: 8px;
+  font-size: 12px;
+}
+.handoff-evidence {
+  display: flex;
+  flex-direction: column;
+  max-height: 160px;
+  overflow: auto;
+}
+.handoff-warn {
+  margin: 8px 0 0;
+  padding: 0;
+  list-style: none;
+  color: var(--warn);
+  font-size: 12px;
+}
