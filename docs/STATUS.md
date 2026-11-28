@@ -16,9 +16,19 @@
 
 | マイルストーン | 状態 |
 | --- | --- |
-| M-0 雛形と試作計測 | 着手前 |
+| M-0 雛形と試作計測 | **完了**（2026-11-29） |
+| M-1 閲覧と構文解析 | 次 |
 
-### M-0 でやること（DESIGN §7）
+### M-0 の結果
+
+- 雛形: Tauri 2.12 + Vanilla JS + esbuild、`make check`（format・lint・test・フロントのビルド・docgate）
+- megane-core: 道具登録表（C-04）、パスの検査、`list_files`、状態ストア（C-22）の骨格。Rust 27件・JS 10件のテスト
+- 安全: 厳格な CSP、JS の権限は `core:default` のみ、特権操作は Rust 側のネイティブダイアログで確認、`innerHTML` 系は ESLint で禁止
+- CI: Ubuntu 22.04・Windows・macOS で format・lint・test・docgate が通る
+- 計測: H-08（起動 約0.9秒・初回 約1.1秒、Rust 本体 PSS 96MB、合計 284MB、バイナリ 12.5MB）、H-17（ストリーミングの道具呼び出しの連結 OK）
+- 持ち越し: 初回起動の 1.1 秒を NFR-01 の 1 秒以内に詰める（M-1）。H-17 を他の提供元でも確かめる（M-2）
+
+### M-0 でやったこと（DESIGN §7）
 
 1. Tauri v2 + Vanilla JS + esbuild の雛形（Fude・Tana と同じ構成、`make setup/dev/build/test/lint/check`）
 2. CI（Windows / macOS / Linux のビルドとテスト）
