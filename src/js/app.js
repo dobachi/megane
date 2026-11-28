@@ -427,7 +427,18 @@ const ACTIONS = {
     const loc = state.history.forward();
     if (loc) openLocation(loc, { record: false });
   },
-  'file:save': () => status('保存は次の区切り（4c）で入る'),
+  'file:save': async () => {
+    if (!state.path || !editor.isDirty()) return;
+    try {
+      await state.invoke('save_file', { path: state.path, text: editor.text() });
+      editor.markSaved();
+      $('mode').textContent = state.mode === 'edit' ? '編集' : '閲覧';
+      status(`保存した: ${state.path}`);
+      renderOutline();
+    } catch (err) {
+      status(`保存できない: ${err?.message ?? err}`, true);
+    }
+  },
   'mode:edit': () => state.path && setMode('edit'),
   'mode:read': () => setMode('read'),
   'help:open': showHelp,

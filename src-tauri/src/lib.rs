@@ -17,6 +17,33 @@ struct AppState {
     measure: bool,
     /// このセッションでエディタに開いたファイル。保存はここに載ったものだけ許す
     opened: Mutex<std::collections::BTreeSet<String>>,
+    /// 保存を一度承認したファイル（このセッションの間だけ）
+    approved: Mutex<std::collections::BTreeSet<String>>,
+}
+
+/// 保存の可否（純粋な判定。D-26）。
+#[derive(Debug, PartialEq, Eq)]
+pub enum SaveDecision {
+    /// このセッションで開いていないファイルには書かない
+    Reject,
+    /// 最初の保存なので、ネイティブのダイアログで確認する
+    Confirm,
+    /// 承認済み
+    Allow,
+}
+
+pub fn save_decision(
+    opened: &std::collections::BTreeSet<String>,
+    approved: &std::collections::BTreeSet<String>,
+    path: &str,
+) -> SaveDecision {
+    if !opened.contains(path) {
+        SaveDecision::Reject
+    } else if approved.contains(path) {
+        SaveDecision::Allow
+    } else {
+        SaveDecision::Confirm
+    }
 }
 
 /// 開くプロジェクトのルートを決める純粋関数。
@@ -72,6 +99,52 @@ fn open_file(state: State<'_, AppState>, path: String) -> Result<Value, ToolErro
     }))
 }
 
+/// エディタの内容を保存する。開いたファイルにだけ書き、最初の保存はネイティブのダイアログで確認する（D-26）。
+#[tauri::command]
+fn save_file<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    path: String,
+    text: String,
+) -> Result<(), ToolError> {
+    let decision = {
+        let opened = state
+            .opened
+            .lock()
+            .map_err(|_| ToolError::new("internal", "状態の取得に失敗した"))?;
+        let approved = state
+            .approved
+            .lock()
+            .map_err(|_| ToolError::new("internal", "状態の取得に失敗した"))?;
+        save_decision(&opened, &approved, &path)
+    };
+    match decision {
+        SaveDecision::Reject => {
+            return Err(ToolError::new(
+                "not_opened",
+                format!("{path} はこのセッションで開いていない"),
+            ))
+        }
+        SaveDecision::Confirm => {
+            if !privileged::confirm(&app, privileged::Privileged::WriteFile, &path) {
+                return Err(ToolError::new("cancelled", "保存をやめた"));
+            }
+            if let Ok(mut approved) = state.approved.lock() {
+                approved.insert(path.clone());
+            }
+        }
+        SaveDecision::Allow => {}
+    }
+    let guard = state
+        .ctx
+        .lock()
+        .map_err(|_| ToolError::new("internal", "状態の取得に失敗した"))?;
+    let ctx = guard
+        .as_ref()
+        .ok_or_else(|| ToolError::new("no_project", "プロジェクトが開かれていない"))?;
+    megane_core::files::write_text_atomic(ctx, &path, &text)
+}
+
 /// 実機確認用: 起動時に開く位置と右パネル（MEGANE_OPEN=path:行、MEGANE_PANEL=incoming など）。
 #[tauri::command]
 fn startup_hint() -> Value {
@@ -102,6 +175,7 @@ pub fn run() {
         started,
         measure: std::env::var_os("MEGANE_MEASURE").is_some(),
         opened: Mutex::new(Default::default()),
+        approved: Mutex::new(Default::default()),
     };
 
     tauri::Builder::default()
@@ -111,6 +185,7 @@ pub fn run() {
             project_root,
             call_tool,
             open_file,
+            save_file,
             startup_hint,
             mark_ready
         ])
@@ -135,6 +210,30 @@ mod tests {
         let b = tempfile::tempdir().unwrap();
         let got = pick_root(Some("/no/such/dir/megane"), b.path().to_str(), None);
         assert_eq!(got.unwrap(), b.path());
+    }
+
+    #[test]
+    fn save_requires_opened_and_confirms_once() {
+        let mut opened = std::collections::BTreeSet::new();
+        let mut approved = std::collections::BTreeSet::new();
+        assert_eq!(
+            save_decision(&opened, &approved, "a.py"),
+            SaveDecision::Reject
+        );
+        opened.insert("a.py".to_string());
+        assert_eq!(
+            save_decision(&opened, &approved, "a.py"),
+            SaveDecision::Confirm
+        );
+        approved.insert("a.py".to_string());
+        assert_eq!(
+            save_decision(&opened, &approved, "a.py"),
+            SaveDecision::Allow
+        );
+        assert_eq!(
+            save_decision(&opened, &approved, "b.py"),
+            SaveDecision::Reject
+        );
     }
 
     #[test]

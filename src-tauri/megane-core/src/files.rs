@@ -107,6 +107,35 @@ pub fn read_text(ctx: &Context, rel: &str) -> Result<(PathBuf, String), ToolErro
     Ok((abs, text))
 }
 
+/// テキストを壊さずに書き込む: 同じフォルダの一時ファイルに書いてから置き換える（FR-02）。
+/// 書き込み先はルートの内側で、既存のファイルに限る（新しいファイルは作らない）。
+pub fn write_text_atomic(ctx: &Context, rel: &str, text: &str) -> Result<(), ToolError> {
+    let abs = resolve_in_root(&ctx.root, rel)?;
+    if !abs.is_file() {
+        return Err(ToolError::new(
+            "not_found",
+            format!("{rel} は既存のファイルではない"),
+        ));
+    }
+    let dir = abs
+        .parent()
+        .ok_or_else(|| ToolError::new("io_error", "親フォルダが無い"))?;
+    let name = abs
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    let tmp = dir.join(format!(".{name}.megane-tmp"));
+    let io = |e: std::io::Error| ToolError::new("io_error", e.to_string());
+    std::fs::write(&tmp, text).map_err(io)?;
+    if let Ok(meta) = std::fs::metadata(&abs) {
+        let _ = std::fs::set_permissions(&tmp, meta.permissions());
+    }
+    std::fs::rename(&tmp, &abs).map_err(|e| {
+        let _ = std::fs::remove_file(&tmp);
+        io(e)
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -189,6 +218,38 @@ mod tests {
             call(&dir, json!({"path": "README.md"})).unwrap_err().code,
             "not_found"
         );
+    }
+
+    #[test]
+    fn write_text_atomic_replaces_content_and_leaves_no_temp_file() {
+        let dir = project();
+        let ctx = Context::new(dir.path().to_path_buf());
+        write_text_atomic(&ctx, "src/app.py", "print(2)\n").unwrap();
+        assert_eq!(
+            fs::read_to_string(dir.path().join("src/app.py")).unwrap(),
+            "print(2)\n"
+        );
+        let leftovers: Vec<_> = fs::read_dir(dir.path().join("src"))
+            .unwrap()
+            .filter_map(Result::ok)
+            .filter(|e| e.file_name().to_string_lossy().contains("megane-tmp"))
+            .collect();
+        assert!(leftovers.is_empty());
+    }
+
+    #[test]
+    fn write_text_atomic_refuses_new_files_and_outside_root() {
+        let dir = project();
+        let ctx = Context::new(dir.path().to_path_buf());
+        assert_eq!(
+            write_text_atomic(&ctx, "new.py", "x").unwrap_err().code,
+            "not_found"
+        );
+        assert_eq!(
+            write_text_atomic(&ctx, "../evil.py", "x").unwrap_err().code,
+            "outside_root"
+        );
+        assert!(!dir.path().join("new.py").exists());
     }
 
     #[test]
