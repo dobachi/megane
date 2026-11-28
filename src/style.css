@@ -967,3 +967,11 @@ button:disabled {
   color: var(--warn);
   font-size: 12px;
 }
+
+.filebar .nav-btn {
+  height: 24px;
+  width: 28px;
+  padding: 0;
+  margin-right: -6px;
+  font-size: 13px;
+}

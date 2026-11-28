@@ -1,5 +1,5 @@
 .PHONY: help doctor setup dev build build-frontend test test-js test-rust lint lint-js lint-rust \
-        format format-js format-rust format-check docgate check clean
+        format format-js format-rust format-check docgate check release clean
 
 UNAME_S := $(shell uname -s)
 
@@ -79,6 +79,27 @@ docgate:
 	tools/docgate/test_docgate.sh > /dev/null && echo "docgate のテスト OK"
 
 check: format-check lint test build-frontend docgate
+
+# リリース。版は package.json / Cargo.toml / tauri.conf.json の3か所にあるので、必ずここから上げる。
+# どこかで失敗したら以降は実行しない
+release:
+	@ver="$(VERSION)"; \
+	if [ -z "$$ver" ]; then echo "✗ 版を指定する（make release VERSION=0.1.0）"; exit 1; fi; \
+	if [ -n "$$(git status --porcelain)" ]; then echo "✗ コミットしていない変更がある"; exit 1; fi; \
+	echo "==> 検査: make check" && \
+	$(MAKE) check && \
+	echo "==> 版を v$$ver に" && \
+	sed -i "s/\"version\": \".*\"/\"version\": \"$$ver\"/" src-tauri/tauri.conf.json && \
+	sed -i "0,/^version = \".*\"/s//version = \"$$ver\"/" src-tauri/Cargo.toml && \
+	sed -i "0,/\"version\": \".*\"/s//\"version\": \"$$ver\"/" package.json && \
+	npm install --package-lock-only --silent && \
+	(cd src-tauri && cargo check --quiet) && \
+	git add src-tauri/tauri.conf.json src-tauri/Cargo.toml src-tauri/Cargo.lock package.json package-lock.json && \
+	git commit -m "release: v$$ver" && \
+	git push && \
+	git tag "v$$ver" && \
+	git push origin "v$$ver" && \
+	echo "==> v$$ver のタグを押した。CI（release.yml）が3つの OS でビルドする"
 
 clean:
 	rm -rf dist src-tauri/target

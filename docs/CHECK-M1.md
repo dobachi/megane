@@ -33,7 +33,7 @@ GDK_BACKEND=x11 src-tauri/target/release/megane ~/Sources/DevMarkdownEditor/proj
 - □ `g r` → 右に参照の一覧
 - □ 関数の中で `g c` → 呼び出し元、`g o` → 呼び出し先のツリー（「構文推定 ◯%」の印つき）
 - □ クラスの中で `g t` → 親型、`g s` → 子型
-- □ `Alt+←` / `Alt+→` で戻る・進む
+- □ `Alt+←` / `Alt+→`、ファイル名の左の ‹ › ボタン、マウスのサイドボタンで戻る・進む。`g d` などで跳んだあと「戻る」で跳ぶ前の行に帰る
 - □ `Ctrl+T` → シンボル検索。入力すると候補が出て、↑↓ と Enter で開く
 - □ `Ctrl+Shift+F` → テキスト検索（正規表現）
 - □ `?` → キーの一覧

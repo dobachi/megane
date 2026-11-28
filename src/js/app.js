@@ -138,13 +138,15 @@ async function renderOutline() {
 
 // ---- ファイルを開く・移動 ----
 
+/** 位置を開く。移動できたら true。record のときは、跳ぶ前の位置と跳んだ先を履歴に残す。 */
 async function openLocation(loc, { record = true } = {}) {
+  const from = here();
   if (loc.path !== state.path) {
     // 未保存の変更があるときは、1回目は止めて知らせ、同じ移動をもう一度したら破棄して進む
     if (editor.isDirty() && state.discardArmed !== loc.path) {
       state.discardArmed = loc.path;
       status(`${state.path} の変更を保存していない。もう一度開くと変更を破棄する`, true);
-      return;
+      return false;
     }
     state.discardArmed = null;
     let opened;
@@ -152,7 +154,7 @@ async function openLocation(loc, { record = true } = {}) {
       opened = await state.invoke('open_file', { path: loc.path });
     } catch (err) {
       status(`開けない: ${err?.message ?? err}`, true);
-      return;
+      return false;
     }
     editor.open(opened.text, highlightLang(loc.path) ?? opened.lang);
     state.path = loc.path;
@@ -162,7 +164,24 @@ async function openLocation(loc, { record = true } = {}) {
     renderOutline();
   }
   editor.goto(loc.line ?? 1, loc.col ?? 1);
-  if (record) state.history.push({ path: loc.path, line: loc.line ?? 1, col: loc.col ?? 1 });
+  if (record) state.history.jump(from, { path: loc.path, line: loc.line ?? 1, col: loc.col ?? 1 });
+  renderNavButtons();
+  return true;
+}
+
+function renderNavButtons() {
+  $('nav-back').disabled = !state.history.canBack();
+  $('nav-forward').disabled = !state.history.canForward();
+}
+
+async function navigate(direction) {
+  const at = here();
+  const loc = direction === 'back' ? state.history.back(at) : state.history.forward(at);
+  if (!loc)
+    return status(direction === 'back' ? 'これより前の履歴は無い' : 'これより先の履歴は無い');
+  const ok = await openLocation(loc, { record: false });
+  if (!ok) state.history.undo(direction);
+  renderNavButtons();
 }
 
 // ---- 右の区画（解析 / AI と相談） ----
@@ -559,8 +578,11 @@ function moveCursor(motion, count) {
   state.goal = to.goal;
   // 大きな移動は「戻る」で戻れるように、元の位置と先の位置を履歴に積む
   if (['top', 'bottom', 'matchBracket'].includes(motion) && to.line !== c.line) {
-    state.history.push({ path: state.path, line: c.line, col: c.col });
-    state.history.push({ path: state.path, line: to.line, col: to.ch + 1 });
+    state.history.jump(
+      { path: state.path, line: c.line, col: c.col },
+      { path: state.path, line: to.line, col: to.ch + 1 },
+    );
+    renderNavButtons();
   }
 }
 
@@ -582,14 +604,8 @@ async function copy(text) {
 const ACTIONS = {
   'symbol:search': symbolSearch,
   'text:search': textSearch,
-  'nav:back': () => {
-    const loc = state.history.back();
-    if (loc) openLocation(loc, { record: false });
-  },
-  'nav:forward': () => {
-    const loc = state.history.forward();
-    if (loc) openLocation(loc, { record: false });
-  },
+  'nav:back': () => navigate('back'),
+  'nav:forward': () => navigate('forward'),
   'file:save': async () => {
     if (!state.path || !editor.isDirty()) return;
     try {
@@ -723,6 +739,16 @@ async function start() {
   $('search-open').addEventListener('click', symbolSearch);
   $('theme-toggle').addEventListener('click', ACTIONS['view:theme']);
   $('settings-open').addEventListener('click', showSettings);
+  $('nav-back').addEventListener('click', () => navigate('back'));
+  $('nav-forward').addEventListener('click', () => navigate('forward'));
+  // マウスの「戻る」「進む」ボタン（サイドボタン）
+  window.addEventListener('mouseup', (e) => {
+    if (e.button === 3 || e.button === 4) {
+      e.preventDefault();
+      navigate(e.button === 3 ? 'back' : 'forward');
+    }
+  });
+  renderNavButtons();
   for (const b of document.querySelectorAll('.dir-buttons button')) {
     b.addEventListener('click', () => showHierarchy(b.dataset.dir));
   }

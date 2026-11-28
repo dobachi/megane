@@ -81,6 +81,48 @@ describe('navhistory', () => {
   });
 });
 
+describe('navhistory: 跳ぶ前の位置', () => {
+  const A = (line) => ({ path: 'a.py', line, col: 1 });
+  const B = (line) => ({ path: 'b.py', line, col: 1 });
+
+  it('g d などで跳ぶと、跳ぶ前の行に戻れる', () => {
+    const h = createHistory();
+    h.push(A(1)); // a.py を開いた
+    h.jump(A(50), B(10)); // a.py の 50 行目から b.py へ
+    expect(h.back()).toEqual(A(50));
+    expect(h.back()).toBeNull();
+    expect(h.forward()).toEqual(B(10));
+  });
+
+  it('別のファイルから跳ぶときは、跳ぶ前の位置を足す', () => {
+    const h = createHistory();
+    h.push(A(1));
+    h.jump(B(5), A(9));
+    expect(h.back()).toEqual(B(5));
+    expect(h.back()).toEqual(A(1));
+  });
+
+  it('戻るときに今の位置を覚え、進むで帰ってこられる', () => {
+    const h = createHistory();
+    h.jump(A(3), B(10));
+    expect(h.back(B(30))).toEqual(A(3));
+    expect(h.forward(A(7))).toEqual(B(30));
+    expect(h.back()).toEqual(A(7));
+  });
+
+  it('移動できなかったら取り消す', () => {
+    const h = createHistory();
+    h.jump(A(3), B(10));
+    h.back();
+    h.undo('back');
+    expect(h.current()).toEqual(B(10));
+    h.back();
+    h.forward();
+    h.undo('forward');
+    expect(h.current()).toEqual(A(3));
+  });
+});
+
 describe('tree', () => {
   const files = [
     { path: 'src/b.py', lang: 'python' },
