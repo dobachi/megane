@@ -11,6 +11,13 @@ serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # .gitignore に従ったファイル列挙（FR-01, FR-21）。ripgrep と同じ実装
 ignore = "0.4"
+# 構文層 C-02（D-03, H-05）。文法クレートは tree-sitter-language 経由で本体と組み合わせる
+tree-sitter = "0.27"
+tree-sitter-python = "0.25"
+tree-sitter-java = "0.23"
+tree-sitter-c = "0.24"
+tree-sitter-cpp = "0.23"
+tree-sitter-rust = "0.24"
 
 [dev-dependencies]
 tempfile = "3"

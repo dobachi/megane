@@ -66,7 +66,7 @@ pub fn run() {
     let root = pick_root(arg.as_deref(), env.as_deref(), cwd.as_deref());
     let state = AppState {
         registry: default_registry(),
-        ctx: Mutex::new(root.map(|root| Context { root })),
+        ctx: Mutex::new(root.map(Context::new)),
         started,
         measure: std::env::var_os("MEGANE_MEASURE").is_some(),
     };

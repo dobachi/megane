@@ -7,6 +7,8 @@ pub mod files;
 pub mod lang;
 pub mod paths;
 pub mod store;
+pub mod symbols;
+pub mod syntax;
 pub mod tools;
 
 pub use tools::{default_registry, Context, Group, Registry, ToolError};

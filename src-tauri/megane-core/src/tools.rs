@@ -48,10 +48,20 @@ impl ToolError {
     }
 }
 
-/// 道具を呼ぶときの文脈。M-0 ではプロジェクトのルートだけを持つ。
+/// 道具を呼ぶときの文脈。プロジェクトのルートと、解析結果のキャッシュを持つ。
 #[derive(Debug, Clone)]
 pub struct Context {
     pub root: PathBuf,
+    pub cache: std::sync::Arc<crate::symbols::OutlineCache>,
+}
+
+impl Context {
+    pub fn new(root: PathBuf) -> Self {
+        Self {
+            root,
+            cache: Default::default(),
+        }
+    }
 }
 
 /// 道具の説明（名前・組・説明・入力スキーマ）。AI に渡す一覧の元になる。
@@ -126,6 +136,36 @@ pub fn default_registry() -> Registry {
         },
         crate::files::list_files_tool,
     );
+    reg.register(
+        ToolSpec {
+            name: "get_outline".into(),
+            group: Group::Analysis,
+            description: "ファイル内のクラス・関数・メソッドなどを入れ子の木として返す".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": { "path": { "type": "string", "description": "ルートからの相対パス" } },
+                "required": ["path"]
+            }),
+        },
+        crate::symbols::get_outline_tool,
+    );
+    reg.register(
+        ToolSpec {
+            name: "search_symbols".into(),
+            group: Group::Analysis,
+            description: "ワークスペースのシンボルを名前で検索する（部分一致・大小無視）".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "query": { "type": "string" },
+                    "kinds": { "type": "array", "items": { "type": "string" } },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 500 }
+                },
+                "required": ["query"]
+            }),
+        },
+        crate::symbols::search_symbols_tool,
+    );
     reg
 }
 
@@ -134,9 +174,7 @@ mod tests {
     use super::*;
 
     fn ctx() -> Context {
-        Context {
-            root: PathBuf::from("."),
-        }
+        Context::new(PathBuf::from("."))
     }
 
     fn spec(name: &str, group: Group) -> ToolSpec {

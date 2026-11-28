@@ -6,6 +6,7 @@ use crate::lang;
 use crate::paths::{resolve_in_root, to_rel};
 use crate::tools::{Context, ToolError};
 use serde_json::{json, Value};
+use std::path::{Path, PathBuf};
 
 const DEFAULT_LIMIT: usize = 500;
 const MAX_LIMIT: usize = 5000;
@@ -64,6 +65,48 @@ pub fn list_files_tool(ctx: &Context, input: &Value) -> Result<Value, ToolError>
     }))
 }
 
+/// `base` 以下のファイルを、ルートからの相対パス（`/` 区切り、昇順）で返す。
+/// `.gitignore` に従い、隠しファイルは含めない。
+pub fn walk_files(root: &Path, base: &Path) -> Vec<String> {
+    let mut all: Vec<String> = ignore::WalkBuilder::new(base)
+        .hidden(true)
+        .git_ignore(true)
+        .require_git(false)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .filter_map(|e| to_rel(root, e.path()))
+        .collect();
+    all.sort();
+    all
+}
+
+/// 読み込むテキストの上限（2MB）。これを超えるファイルは解析しない。
+pub const MAX_TEXT_BYTES: u64 = 2 * 1024 * 1024;
+
+/// ルートからの相対パスのファイルをテキストとして読む。大きすぎる・テキストでないものは失敗にする。
+pub fn read_text(ctx: &Context, rel: &str) -> Result<(PathBuf, String), ToolError> {
+    let abs = resolve_in_root(&ctx.root, rel)?;
+    let meta = std::fs::metadata(&abs)
+        .map_err(|_| ToolError::new("not_found", format!("{rel} が見つからない")))?;
+    if !meta.is_file() {
+        return Err(ToolError::new(
+            "not_found",
+            format!("{rel} はファイルではない"),
+        ));
+    }
+    if meta.len() > MAX_TEXT_BYTES {
+        return Err(ToolError::new(
+            "too_large",
+            format!("{rel} は大きすぎる（2MB 超）"),
+        ));
+    }
+    let bytes = std::fs::read(&abs).map_err(|e| ToolError::new("io_error", e.to_string()))?;
+    let text = String::from_utf8(bytes)
+        .map_err(|_| ToolError::new("not_text", format!("{rel} は UTF-8 のテキストではない")))?;
+    Ok((abs, text))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -84,9 +127,7 @@ mod tests {
     }
 
     fn call(dir: &tempfile::TempDir, input: Value) -> Result<Value, ToolError> {
-        let ctx = Context {
-            root: dir.path().to_path_buf(),
-        };
+        let ctx = Context::new(dir.path().to_path_buf());
         list_files_tool(&ctx, &input)
     }
 
