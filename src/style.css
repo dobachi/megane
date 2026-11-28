@@ -1,0 +1,112 @@
+/* 色はテーマごとの色トークンで定義する（NFR-17）。既定は OS の設定に従う */
+:root {
+  --bg: #f7f8fa;
+  --bar: #ffffff;
+  --panel: #f1f3f6;
+  --line: #d5dbe1;
+  --fg: #1d242b;
+  --muted: #5d6873;
+  --accent: #1a768c;
+  --warn: #a3531f;
+  font-family: 'IBM Plex Sans JP', 'Hiragino Sans', 'Yu Gothic UI', sans-serif;
+  font-size: 13px;
+}
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme='light']) {
+    --bg: #12161a;
+    --bar: #171c21;
+    --panel: #151a1f;
+    --line: #262e36;
+    --fg: #d7dee6;
+    --muted: #8b97a3;
+    --accent: #7fcde0;
+    --warn: #f0b27a;
+  }
+}
+:root[data-theme='dark'] {
+  --bg: #12161a;
+  --bar: #171c21;
+  --panel: #151a1f;
+  --line: #262e36;
+  --fg: #d7dee6;
+  --muted: #8b97a3;
+  --accent: #7fcde0;
+  --warn: #f0b27a;
+}
+html,
+body {
+  height: 100%;
+  margin: 0;
+}
+body {
+  display: flex;
+  flex-direction: column;
+  background: var(--bg);
+  color: var(--fg);
+}
+.bar {
+  display: flex;
+  gap: 16px;
+  align-items: center;
+  height: 40px;
+  padding: 0 14px;
+  background: var(--bar);
+  border-bottom: 1px solid var(--line);
+}
+.brand {
+  font-weight: 600;
+  color: var(--accent);
+}
+.muted {
+  color: var(--muted);
+}
+.main {
+  flex: 1;
+  display: flex;
+  min-height: 0;
+}
+.side {
+  width: 280px;
+  overflow: auto;
+  background: var(--panel);
+  border-right: 1px solid var(--line);
+}
+.label {
+  padding: 10px 14px 4px;
+  font-size: 11px;
+  letter-spacing: 0.06em;
+  color: var(--muted);
+}
+.files {
+  list-style: none;
+  margin: 0;
+  padding: 0 6px 12px;
+  font-family: 'JetBrains Mono', ui-monospace, monospace;
+  font-size: 12px;
+}
+.files li {
+  display: flex;
+  gap: 8px;
+  padding: 3px 8px;
+}
+.files .lang {
+  width: 44px;
+  color: var(--accent);
+}
+.content {
+  flex: 1;
+  padding: 16px;
+}
+.status {
+  height: 26px;
+  display: flex;
+  align-items: center;
+  padding: 0 14px;
+  font-size: 11.5px;
+  color: var(--muted);
+  border-top: 1px solid var(--line);
+  background: var(--panel);
+}
+.status.error {
+  color: var(--warn);
+}

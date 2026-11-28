@@ -1,0 +1,160 @@
+//! `list_files`（T-01, FR-01）: プロジェクトのファイルと言語を列挙する。
+//!
+//! `.gitignore` に従い、隠しファイルは含めない。出力は共通形式（DESIGN §4.1）の一覧。
+
+use crate::lang;
+use crate::paths::{resolve_in_root, to_rel};
+use crate::tools::{Context, ToolError};
+use serde_json::{json, Value};
+
+const DEFAULT_LIMIT: usize = 500;
+const MAX_LIMIT: usize = 5000;
+
+/// 道具の入口。入力は `{ path?, limit?, cursor? }`。
+pub fn list_files_tool(ctx: &Context, input: &Value) -> Result<Value, ToolError> {
+    let path = input.get("path").and_then(Value::as_str).unwrap_or("");
+    let limit = match input.get("limit") {
+        None => DEFAULT_LIMIT,
+        Some(v) => v
+            .as_u64()
+            .filter(|n| (1..=MAX_LIMIT as u64).contains(n))
+            .ok_or_else(|| ToolError::invalid_input(format!("limit は 1〜{MAX_LIMIT}")))?
+            as usize,
+    };
+    let offset = match input.get("cursor").and_then(Value::as_str) {
+        None => 0,
+        Some(c) => c
+            .parse::<usize>()
+            .map_err(|_| ToolError::invalid_input("cursor が不正"))?,
+    };
+
+    let base = resolve_in_root(&ctx.root, path)?;
+    if !base.is_dir() {
+        return Err(ToolError::new(
+            "not_found",
+            format!("{path} はディレクトリではない"),
+        ));
+    }
+    let mut all: Vec<String> = ignore::WalkBuilder::new(&base)
+        .hidden(true)
+        .git_ignore(true)
+        .require_git(false)
+        .build()
+        .filter_map(Result::ok)
+        .filter(|e| e.file_type().is_some_and(|t| t.is_file()))
+        .filter_map(|e| to_rel(&ctx.root, e.path()))
+        .collect();
+    all.sort();
+
+    let total = all.len();
+    let end = (offset + limit).min(total);
+    let items: Vec<Value> = all
+        .get(offset.min(total)..end)
+        .unwrap_or(&[])
+        .iter()
+        .map(|p| json!({ "path": p, "lang": lang::detect(std::path::Path::new(p)) }))
+        .collect();
+    let next_cursor = (end < total).then(|| end.to_string());
+    Ok(json!({
+        "items": items,
+        "total": total,
+        "next_cursor": next_cursor,
+        "complete": true,
+        "omitted": 0,
+    }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::fs;
+
+    fn project() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        fs::create_dir_all(r.join("src")).unwrap();
+        fs::create_dir_all(r.join("build")).unwrap();
+        fs::write(r.join("src/app.py"), "print(1)").unwrap();
+        fs::write(r.join("src/lib.rs"), "fn main() {}").unwrap();
+        fs::write(r.join("README.md"), "# x").unwrap();
+        fs::write(r.join("build/out.o"), "bin").unwrap();
+        fs::write(r.join(".env"), "SECRET=1").unwrap();
+        fs::write(r.join(".gitignore"), "build/\n").unwrap();
+        dir
+    }
+
+    fn call(dir: &tempfile::TempDir, input: Value) -> Result<Value, ToolError> {
+        let ctx = Context {
+            root: dir.path().to_path_buf(),
+        };
+        list_files_tool(&ctx, &input)
+    }
+
+    fn paths(v: &Value) -> Vec<String> {
+        v["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["path"].as_str().unwrap().to_string())
+            .collect()
+    }
+
+    #[test]
+    fn lists_files_with_languages_respecting_gitignore_and_hidden() {
+        let dir = project();
+        let out = call(&dir, json!({})).unwrap();
+        assert_eq!(paths(&out), vec!["README.md", "src/app.py", "src/lib.rs"]);
+        assert_eq!(out["items"][1]["lang"], "python");
+        assert_eq!(out["items"][0]["lang"], Value::Null);
+        assert_eq!(out["total"], 3);
+        assert_eq!(out["complete"], true);
+        assert_eq!(out["next_cursor"], Value::Null);
+    }
+
+    #[test]
+    fn paginates_with_limit_and_cursor() {
+        let dir = project();
+        let first = call(&dir, json!({"limit": 2})).unwrap();
+        assert_eq!(paths(&first), vec!["README.md", "src/app.py"]);
+        assert_eq!(first["next_cursor"], "2");
+        let second = call(&dir, json!({"limit": 2, "cursor": "2"})).unwrap();
+        assert_eq!(paths(&second), vec!["src/lib.rs"]);
+        assert_eq!(second["next_cursor"], Value::Null);
+    }
+
+    #[test]
+    fn subdirectory_paths_stay_relative_to_root() {
+        let dir = project();
+        let out = call(&dir, json!({"path": "src"})).unwrap();
+        assert_eq!(paths(&out), vec!["src/app.py", "src/lib.rs"]);
+    }
+
+    #[test]
+    fn rejects_outside_root_and_bad_input() {
+        let dir = project();
+        assert_eq!(
+            call(&dir, json!({"path": "../"})).unwrap_err().code,
+            "outside_root"
+        );
+        assert_eq!(
+            call(&dir, json!({"limit": 0})).unwrap_err().code,
+            "invalid_input"
+        );
+        assert_eq!(
+            call(&dir, json!({"cursor": "x"})).unwrap_err().code,
+            "invalid_input"
+        );
+        assert_eq!(
+            call(&dir, json!({"path": "README.md"})).unwrap_err().code,
+            "not_found"
+        );
+    }
+
+    #[test]
+    fn cursor_past_the_end_returns_empty() {
+        let dir = project();
+        let out = call(&dir, json!({"cursor": "99"})).unwrap();
+        assert!(paths(&out).is_empty());
+        assert_eq!(out["total"], 3);
+    }
+}

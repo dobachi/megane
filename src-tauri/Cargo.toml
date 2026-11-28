@@ -1,0 +1,28 @@
+[workspace]
+members = [".", "megane-core"]
+
+[package]
+name = "megane"
+version = "0.0.1"
+description = "Megane - AI と一緒にコードを読むための軽量ワークベンチ"
+authors = ["dobachi"]
+edition = "2021"
+license = "Apache-2.0"
+
+[lib]
+name = "megane_lib"
+crate-type = ["lib", "cdylib", "staticlib"]
+
+[build-dependencies]
+tauri-build = { version = "2", features = [] }
+
+[dependencies]
+tauri = { version = "2", features = [] }
+# 特権操作の確認（D-26）は Rust 側からネイティブのダイアログで出す。JS には権限を渡さない
+tauri-plugin-dialog = "2"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+megane-core = { path = "megane-core" }
+
+[dev-dependencies]
+tempfile = "3"

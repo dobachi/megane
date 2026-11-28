@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "メインウィンドウ。JS に渡す権限は最小にする（D-26）。特権操作は Rust 側で確認する",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

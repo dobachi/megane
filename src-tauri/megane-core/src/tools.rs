@@ -1,0 +1,206 @@
+//! 道具層 C-04: 道具登録表を唯一の入口として持つ（D-04）。
+//!
+//! UI のボタン・アプリ内 AI・MCP は、すべてこの登録表の `call` を通って解析を呼ぶ。
+//! 失敗と状態は共通の型 [`ToolError`] で返す（DESIGN §4.1）。
+
+use serde::Serialize;
+use serde_json::{json, Value};
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+
+/// 道具の組（DESIGN §4）。MCP ではこの単位で公開を選ぶ。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Group {
+    Analysis,
+    Screen,
+    Record,
+    Handoff,
+    Review,
+}
+
+/// 失敗と状態の共通型（DESIGN §4.1）。AI は `alternatives` を見て次の手を選ぶ。
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ToolError {
+    pub code: String,
+    pub message: String,
+    pub retryable: bool,
+    pub alternatives: Vec<String>,
+}
+
+impl ToolError {
+    pub fn new(code: &str, message: impl Into<String>) -> Self {
+        Self {
+            code: code.to_string(),
+            message: message.into(),
+            retryable: false,
+            alternatives: Vec::new(),
+        }
+    }
+
+    pub fn invalid_input(message: impl Into<String>) -> Self {
+        Self::new("invalid_input", message)
+    }
+
+    pub fn with_alternatives(mut self, alts: &[&str]) -> Self {
+        self.alternatives = alts.iter().map(|s| s.to_string()).collect();
+        self
+    }
+}
+
+/// 道具を呼ぶときの文脈。M-0 ではプロジェクトのルートだけを持つ。
+#[derive(Debug, Clone)]
+pub struct Context {
+    pub root: PathBuf,
+}
+
+/// 道具の説明（名前・組・説明・入力スキーマ）。AI に渡す一覧の元になる。
+#[derive(Debug, Clone, Serialize)]
+pub struct ToolSpec {
+    pub name: String,
+    pub group: Group,
+    pub description: String,
+    pub input_schema: Value,
+}
+
+type Handler = Box<dyn Fn(&Context, &Value) -> Result<Value, ToolError> + Send + Sync>;
+
+/// 道具登録表。
+#[derive(Default)]
+pub struct Registry {
+    tools: BTreeMap<String, (ToolSpec, Handler)>,
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 道具を登録する。同じ名前の二重登録は設計の誤りなので panic する。
+    pub fn register<F>(&mut self, spec: ToolSpec, handler: F)
+    where
+        F: Fn(&Context, &Value) -> Result<Value, ToolError> + Send + Sync + 'static,
+    {
+        let name = spec.name.clone();
+        let prev = self.tools.insert(name.clone(), (spec, Box::new(handler)));
+        assert!(prev.is_none(), "道具 {name} が二重に登録された");
+    }
+
+    /// 道具を呼ぶ。未知の道具は `unknown_tool` を返す。
+    pub fn call(&self, ctx: &Context, name: &str, input: &Value) -> Result<Value, ToolError> {
+        let (_, handler) = self.tools.get(name).ok_or_else(|| {
+            ToolError::new("unknown_tool", format!("道具 {name} は登録されていない"))
+        })?;
+        if !input.is_object() {
+            return Err(ToolError::invalid_input("入力はオブジェクトで渡す"));
+        }
+        handler(ctx, input)
+    }
+
+    /// 指定した組の道具の説明を返す（名前順）。MCP の公開範囲の絞り込みに使う。
+    pub fn specs(&self, groups: &[Group]) -> Vec<&ToolSpec> {
+        self.tools
+            .values()
+            .map(|(spec, _)| spec)
+            .filter(|spec| groups.contains(&spec.group))
+            .collect()
+    }
+}
+
+/// 既定の道具を登録した登録表。道具が増えたらここに足す。
+pub fn default_registry() -> Registry {
+    let mut reg = Registry::new();
+    reg.register(
+        ToolSpec {
+            name: "list_files".into(),
+            group: Group::Analysis,
+            description: "プロジェクトのファイルと言語を列挙する（.gitignore に従う）".into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "ルートからの相対パス。省略時はルート" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 5000 },
+                    "cursor": { "type": "string" }
+                }
+            }),
+        },
+        crate::files::list_files_tool,
+    );
+    reg
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn ctx() -> Context {
+        Context {
+            root: PathBuf::from("."),
+        }
+    }
+
+    fn spec(name: &str, group: Group) -> ToolSpec {
+        ToolSpec {
+            name: name.into(),
+            group,
+            description: String::new(),
+            input_schema: json!({"type": "object"}),
+        }
+    }
+
+    #[test]
+    fn calls_registered_tool() {
+        let mut reg = Registry::new();
+        reg.register(spec("echo", Group::Analysis), |_, input| Ok(input.clone()));
+        let out = reg.call(&ctx(), "echo", &json!({"a": 1})).unwrap();
+        assert_eq!(out, json!({"a": 1}));
+    }
+
+    #[test]
+    fn unknown_tool_is_an_error_with_code() {
+        let reg = Registry::new();
+        let err = reg.call(&ctx(), "nope", &json!({})).unwrap_err();
+        assert_eq!(err.code, "unknown_tool");
+    }
+
+    #[test]
+    fn non_object_input_is_rejected() {
+        let mut reg = Registry::new();
+        reg.register(spec("echo", Group::Analysis), |_, input| Ok(input.clone()));
+        let err = reg.call(&ctx(), "echo", &json!([1, 2])).unwrap_err();
+        assert_eq!(err.code, "invalid_input");
+    }
+
+    #[test]
+    #[should_panic(expected = "二重に登録")]
+    fn duplicate_registration_panics() {
+        let mut reg = Registry::new();
+        reg.register(spec("x", Group::Analysis), |_, _| Ok(json!({})));
+        reg.register(spec("x", Group::Analysis), |_, _| Ok(json!({})));
+    }
+
+    #[test]
+    fn specs_filters_by_group() {
+        let mut reg = Registry::new();
+        reg.register(spec("a", Group::Analysis), |_, _| Ok(json!({})));
+        reg.register(spec("s", Group::Screen), |_, _| Ok(json!({})));
+        reg.register(spec("h", Group::Handoff), |_, _| Ok(json!({})));
+        let names: Vec<_> = reg
+            .specs(&[Group::Analysis, Group::Record])
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        assert_eq!(names, vec!["a"]);
+    }
+
+    #[test]
+    fn default_registry_has_list_files_in_analysis_group() {
+        let reg = default_registry();
+        let names: Vec<_> = reg
+            .specs(&[Group::Analysis])
+            .iter()
+            .map(|s| s.name.clone())
+            .collect();
+        assert!(names.contains(&"list_files".to_string()));
+    }
+}

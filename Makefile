@@ -1,0 +1,84 @@
+.PHONY: help doctor setup dev build build-frontend test test-js test-rust lint lint-js lint-rust \
+        format format-js format-rust format-check docgate check clean
+
+UNAME_S := $(shell uname -s)
+
+# Linux (Debian/Ubuntu) で必要な apt パッケージ（Tauri v2）
+APT_DEPS := libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
+
+help:
+	@echo "Megane (眼鏡) - AI と一緒にコードを読むための軽量ワークベンチ"
+	@echo ""
+	@echo "  make doctor       開発環境の前提条件をチェック"
+	@echo "  make setup        依存関係をインストール"
+	@echo "  make dev          開発モード起動"
+	@echo "  make build        プロダクションビルド"
+	@echo "  make test         全テスト（JS + Rust）"
+	@echo "  make lint         全 lint（ESLint + Clippy）"
+	@echo "  make format       全フォーマット"
+	@echo "  make docgate      設計文書のゲート（出口判定つき）と検出器のテスト"
+	@echo "  make check        format-check + lint + test + フロントのビルド + docgate"
+
+doctor:
+	@missing=0; \
+	if command -v node >/dev/null 2>&1; then echo "  ✓ node $$(node --version)"; else echo "  ✗ node が見つかりません"; missing=1; fi; \
+	if command -v npm >/dev/null 2>&1; then echo "  ✓ npm $$(npm --version)"; else echo "  ✗ npm が見つかりません"; missing=1; fi; \
+	if command -v cargo >/dev/null 2>&1; then echo "  ✓ cargo $$(cargo --version | awk '{print $$2}')"; else echo "  ✗ cargo (Rust) が見つかりません"; missing=1; fi; \
+	if [ "$(UNAME_S)" = "Linux" ] && command -v dpkg >/dev/null 2>&1; then \
+		missing_pkgs=""; for pkg in $(APT_DEPS); do dpkg -s "$$pkg" >/dev/null 2>&1 || missing_pkgs="$$missing_pkgs $$pkg"; done; \
+		if [ -n "$$missing_pkgs" ]; then echo "  ✗ 不足 apt パッケージ:$$missing_pkgs"; missing=1; else echo "  ✓ apt パッケージは揃っています"; fi; \
+	fi; \
+	if [ $$missing -ne 0 ]; then echo "✗ 前提条件が不足しています"; exit 1; fi; \
+	echo "✓ 環境チェック OK"
+
+setup: doctor
+	npm install
+	cd src-tauri && cargo build --workspace
+
+dev:
+	npm run build:frontend
+	npx tauri dev
+
+build:
+	npm run build:frontend
+	npx tauri build
+
+build-frontend:
+	npm run build:frontend
+
+test: test-js test-rust
+
+test-js:
+	npx vitest run
+
+test-rust:
+	cd src-tauri && cargo test --workspace
+
+lint: lint-js lint-rust
+
+lint-js:
+	npx eslint src/js/
+
+lint-rust:
+	cd src-tauri && cargo clippy --workspace -- -D warnings
+
+format: format-js format-rust
+
+format-js:
+	npx prettier --write 'src/**/*.{js,css,html}'
+
+format-rust:
+	cd src-tauri && cargo fmt --all
+
+format-check:
+	npx prettier --check 'src/**/*.{js,css,html}'
+	cd src-tauri && cargo fmt --all -- --check
+
+docgate:
+	tools/docgate/gate.sh --final docs
+	tools/docgate/test_docgate.sh > /dev/null && echo "docgate のテスト OK"
+
+check: format-check lint test build-frontend docgate
+
+clean:
+	rm -rf dist src-tauri/target

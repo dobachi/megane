@@ -1,0 +1,16 @@
+[package]
+name = "megane-core"
+version = "0.0.1"
+description = "Megane の GUI に依存しない中核（道具層・ワークスペース・状態ストア）"
+authors = ["dobachi"]
+edition = "2021"
+license = "Apache-2.0"
+
+[dependencies]
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+# .gitignore に従ったファイル列挙（FR-01, FR-21）。ripgrep と同じ実装
+ignore = "0.4"
+
+[dev-dependencies]
+tempfile = "3"
