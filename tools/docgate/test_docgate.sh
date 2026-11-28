@@ -23,6 +23,8 @@ CASES=(
   "1|decisions.py $(cc open_q_no_rec)"
   "0|decisions.py $(cc open_q)"
   "1|decisions.py --final $(cc open_q)"
+  "0|decisions.py --final $(cc deferred_ok)"
+  "1|decisions.py --final $(cc deferred_bad)"
   "1|forbidden_phrases.py $(cc with_history)"
   "1|id_regression.py $f/clean $f/regressed"
   "1|ids_integrity.py $(cc no_markers)"
