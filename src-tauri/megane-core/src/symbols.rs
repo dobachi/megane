@@ -5,7 +5,8 @@
 
 use crate::files::{read_text, walk_files, MAX_TEXT_BYTES};
 use crate::lang;
-use crate::syntax::outline::{outline, Symbol};
+use crate::syntax::facts::{extract, Facts};
+use crate::syntax::outline::Symbol;
 use crate::tools::{Context, ToolError};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -13,9 +14,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::SystemTime;
 
-type Entry = (Option<SystemTime>, u64, Arc<Vec<Symbol>>);
+type Entry = (Option<SystemTime>, u64, Arc<Facts>);
 
-/// ファイルごとのアウトラインのキャッシュ（キーはルートからの相対パス）。
+/// ファイルごとの構文上の事実（アウトライン・呼び出し・継承）のキャッシュ（キーはルートからの相対パス）。
 #[derive(Debug, Default)]
 pub struct OutlineCache {
     entries: Mutex<HashMap<String, Entry>>,
@@ -23,9 +24,9 @@ pub struct OutlineCache {
 
 impl OutlineCache {
     /// キャッシュが新しければそれを、古ければ解析し直して返す。対象外の言語なら空。
-    pub fn get(&self, ctx: &Context, rel: &str) -> Result<Arc<Vec<Symbol>>, ToolError> {
+    pub fn get(&self, ctx: &Context, rel: &str) -> Result<Arc<Facts>, ToolError> {
         let Some(lang) = lang::detect(Path::new(rel)) else {
-            return Ok(Arc::new(Vec::new()));
+            return Ok(Arc::new(Facts::default()));
         };
         let abs = crate::paths::resolve_in_root(&ctx.root, rel)?;
         let meta = std::fs::metadata(&abs)
@@ -37,7 +38,7 @@ impl OutlineCache {
             }
         }
         let (_, text) = read_text(ctx, rel)?;
-        let syms = Arc::new(outline(lang, &text).unwrap_or_default());
+        let syms = Arc::new(extract(lang, &text).unwrap_or_default());
         self.entries
             .lock()
             .unwrap()
@@ -69,7 +70,8 @@ pub fn get_outline_tool(ctx: &Context, input: &Value) -> Result<Value, ToolError
         ToolError::new("unsupported_language", format!("{path} は対象言語ではない"))
             .with_alternatives(&["read_code", "search_text"])
     })?;
-    let syms = ctx.cache.get(ctx, path)?;
+    let facts = ctx.cache.get(ctx, path)?;
+    let syms = &facts.symbols;
     Ok(json!({
         "path": path,
         "lang": lang,
@@ -125,7 +127,7 @@ pub fn search_symbols_tool(ctx: &Context, input: &Value) -> Result<Value, ToolEr
         }
         let too_big =
             std::fs::metadata(ctx.root.join(&rel)).map_or(true, |m| m.len() > MAX_TEXT_BYTES);
-        let Ok(syms) = (if too_big {
+        let Ok(facts) = (if too_big {
             Err(())
         } else {
             ctx.cache.get(ctx, &rel).map_err(|_| ())
@@ -133,6 +135,7 @@ pub fn search_symbols_tool(ctx: &Context, input: &Value) -> Result<Value, ToolEr
             skipped += 1;
             continue;
         };
+        let syms = &facts.symbols;
         for s in syms.iter() {
             if kinds.as_ref().is_some_and(|k| !k.contains(&s.kind)) {
                 continue;
@@ -161,6 +164,24 @@ pub fn search_symbols_tool(ctx: &Context, input: &Value) -> Result<Value, ToolEr
         "complete": skipped == 0,
         "omitted": total.saturating_sub(limit) + skipped,
     }))
+}
+
+/// ワークスペースの対象言語のファイルすべての事実（大きすぎる・読めないファイルは数だけ返す）。
+pub fn all_facts(ctx: &Context) -> (Vec<(String, Arc<Facts>)>, usize) {
+    let mut out = Vec::new();
+    let mut skipped = 0;
+    for rel in walk_files(&ctx.root, &ctx.root) {
+        if lang::detect(Path::new(&rel)).is_none() {
+            continue;
+        }
+        let too_big =
+            std::fs::metadata(ctx.root.join(&rel)).map_or(true, |m| m.len() > MAX_TEXT_BYTES);
+        match (too_big, ctx.cache.get(ctx, &rel)) {
+            (false, Ok(f)) => out.push((rel, f)),
+            _ => skipped += 1,
+        }
+    }
+    (out, skipped)
 }
 
 #[cfg(test)]
@@ -264,7 +285,7 @@ mod tests {
         );
         fs::write(dir.path().join("pay/service.py"), "def only():\n    pass\n").unwrap();
         let after = ctx.cache.get(&ctx, "pay/service.py").unwrap();
-        assert_eq!(after.len(), 1);
-        assert_eq!(after[0].name, "only");
+        assert_eq!(after.symbols.len(), 1);
+        assert_eq!(after.symbols[0].name, "only");
     }
 }

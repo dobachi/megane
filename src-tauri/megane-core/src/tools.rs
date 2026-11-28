@@ -166,6 +166,67 @@ pub fn default_registry() -> Registry {
         },
         crate::symbols::search_symbols_tool,
     );
+    let target_props = json!({
+        "symbol_id": { "type": "string", "description": "path#行:列（search_symbols などが返す）" },
+        "path": { "type": "string" },
+        "line": { "type": "integer", "minimum": 1 },
+        "col": { "type": "integer", "minimum": 1 },
+        "name": { "type": "string" }
+    });
+    let with = |extra: Value| {
+        let mut p = target_props.clone();
+        p.as_object_mut()
+            .unwrap()
+            .extend(extra.as_object().unwrap().clone());
+        json!({ "type": "object", "properties": p })
+    };
+    reg.register(
+        ToolSpec {
+            name: "goto_definition".into(),
+            group: Group::Analysis,
+            description: "位置または名前から定義の候補を返す（構文推定は確信度つき）".into(),
+            input_schema: with(json!({})),
+        },
+        crate::relations::goto_definition_tool,
+    );
+    reg.register(
+        ToolSpec {
+            name: "find_references".into(),
+            group: Group::Analysis,
+            description: "シンボルの参照箇所を前後の文脈つきで返す".into(),
+            input_schema: with(
+                json!({ "limit": { "type": "integer", "minimum": 1, "maximum": 2000 } }),
+            ),
+        },
+        crate::relations::find_references_tool,
+    );
+    reg.register(
+        ToolSpec {
+            name: "call_hierarchy".into(),
+            group: Group::Analysis,
+            description: "呼び出し元／呼び出し先をノードと辺のグラフで返す".into(),
+            input_schema: with(json!({
+                "direction": { "enum": ["incoming", "outgoing"] },
+                "depth": { "type": "integer", "minimum": 1, "maximum": 6 },
+                "min_confidence": { "type": "number", "minimum": 0, "maximum": 1 },
+                "relations": { "type": "array", "items": { "enum": ["direct", "member"] } }
+            })),
+        },
+        crate::relations::call_hierarchy_tool,
+    );
+    reg.register(
+        ToolSpec {
+            name: "type_hierarchy".into(),
+            group: Group::Analysis,
+            description: "親型／子型をノードと辺のグラフで返す".into(),
+            input_schema: with(json!({
+                "direction": { "enum": ["supertypes", "subtypes"] },
+                "depth": { "type": "integer", "minimum": 1, "maximum": 6 },
+                "min_confidence": { "type": "number", "minimum": 0, "maximum": 1 }
+            })),
+        },
+        crate::relations::type_hierarchy_tool,
+    );
     reg
 }
 

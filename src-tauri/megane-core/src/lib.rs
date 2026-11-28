@@ -6,6 +6,7 @@
 pub mod files;
 pub mod lang;
 pub mod paths;
+pub mod relations;
 pub mod store;
 pub mod symbols;
 pub mod syntax;

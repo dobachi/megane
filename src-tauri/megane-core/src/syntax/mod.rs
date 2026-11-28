@@ -1,5 +1,6 @@
 //! 構文層 C-02: tree-sitter による即時の解析（D-03）。言語サーバが無くても、未信頼でも動く（FR-17, NFR-14）。
 
+pub mod facts;
 pub mod outline;
 pub mod pos;
 
