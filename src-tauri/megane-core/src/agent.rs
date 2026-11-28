@@ -122,10 +122,14 @@ pub struct TurnResult {
     pub usage: Value,
 }
 
-#[derive(Debug, Clone, Copy)]
+/// 1回の質問あたりの上限（NFR-12）。設定画面で変えられる。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(default)]
 pub struct Limits {
     pub max_tool_calls: usize,
     pub max_rounds: usize,
+    /// 入力と出力のトークンの合計（往復をまたいだ累計）。超えたら次の往復を始めない
+    pub max_tokens: u64,
 }
 
 impl Default for Limits {
@@ -133,8 +137,37 @@ impl Default for Limits {
         Self {
             max_tool_calls: 20,
             max_rounds: 8,
+            max_tokens: 200_000,
         }
     }
+}
+
+impl Limits {
+    /// 範囲の外の値を、使える範囲に収める（設定ファイルを手で書き換えられても暴走しない）。
+    pub fn clamped(self) -> Self {
+        Self {
+            max_tool_calls: self.max_tool_calls.clamp(1, 200),
+            max_rounds: self.max_rounds.clamp(1, 50),
+            max_tokens: self.max_tokens.clamp(1_000, 5_000_000),
+        }
+    }
+}
+
+/// 往復ごとの usage を足し合わせる（OpenRouter は往復ごとに返す）。
+fn add_usage(total: &mut Value, u: &Value) {
+    if total.is_null() {
+        *total = json!({ "prompt_tokens": 0, "completion_tokens": 0, "cost": 0.0 });
+    }
+    for k in ["prompt_tokens", "completion_tokens"] {
+        let v = total[k].as_u64().unwrap_or(0) + u[k].as_u64().unwrap_or(0);
+        total[k] = json!(v);
+    }
+    let cost = total["cost"].as_f64().unwrap_or(0.0) + u["cost"].as_f64().unwrap_or(0.0);
+    total["cost"] = json!(cost);
+}
+
+fn total_tokens(u: &Value) -> u64 {
+    u["prompt_tokens"].as_u64().unwrap_or(0) + u["completion_tokens"].as_u64().unwrap_or(0)
 }
 
 /// 会話の状態（履歴と、これまでに道具が本文を返した範囲）。
@@ -248,7 +281,7 @@ pub fn run_turn(
         let mut calls: BTreeMap<u64, (Option<String>, Option<String>, String)> = BTreeMap::new();
         transport.stream(&request, &mut |ev| {
             if let Some(u) = ev.get("usage").filter(|u| !u.is_null()) {
-                usage = u.clone();
+                add_usage(&mut usage, u);
             }
             let Some(delta) = ev["choices"][0].get("delta") else {
                 return;
@@ -367,6 +400,13 @@ pub fn run_turn(
         }
         if rounds >= limits.max_rounds {
             stopped = Some(format!("往復の上限（{} 回）に達した", limits.max_rounds));
+            break;
+        }
+        if total_tokens(&usage) >= limits.max_tokens {
+            stopped = Some(format!(
+                "トークンの上限（{} トークン）に達した",
+                limits.max_tokens
+            ));
             break;
         }
     }
@@ -581,6 +621,7 @@ mod tests {
             Limits {
                 max_tool_calls: 10,
                 max_rounds: 3,
+                ..Default::default()
             },
             &mut |_| {},
         )
@@ -610,6 +651,7 @@ mod tests {
             Limits {
                 max_tool_calls: 1,
                 max_rounds: 5,
+                ..Default::default()
             },
             &mut |_| {},
         )
@@ -683,5 +725,58 @@ mod tests {
             .unwrap()
             .to_string();
         assert!(!user.contains("SECRET"));
+    }
+
+    #[test]
+    fn token_cap_stops_before_the_next_round_and_usage_is_summed() {
+        let (_d, ctx) = project();
+        let reg = default_registry();
+        let usage = |p: u64, c: u64| json!({ "choices": [], "usage": { "prompt_tokens": p, "completion_tokens": c, "cost": 0.01 } });
+        let mut t = Script {
+            rounds: vec![
+                vec![
+                    call(0, Some("a"), Some("list_files"), "{}"),
+                    usage(800, 100),
+                ],
+                vec![
+                    call(0, Some("b"), Some("list_files"), "{}"),
+                    usage(900, 100),
+                ],
+                vec![text("ここには来ない")],
+            ],
+            requests: vec![],
+        };
+        let mut conv = Conversation::default();
+        let limits = Limits {
+            max_tokens: 1_500,
+            ..Default::default()
+        };
+        let r = run_turn(
+            &mut t,
+            &reg,
+            &ctx,
+            &Exclusion::default(),
+            "m",
+            &mut conv,
+            "x",
+            None,
+            limits,
+            &mut |_| {},
+        )
+        .unwrap();
+        assert_eq!(r.rounds, 2);
+        assert!(r.stopped.unwrap().contains("トークンの上限"));
+        assert_eq!(r.usage["prompt_tokens"], 1700);
+        assert!((r.usage["cost"].as_f64().unwrap() - 0.02).abs() < 1e-9);
+    }
+
+    #[test]
+    fn limits_are_clamped_and_missing_fields_take_defaults() {
+        let l: Limits =
+            serde_json::from_value(json!({ "max_rounds": 0, "max_tokens": 1 })).unwrap();
+        let c = l.clamped();
+        assert_eq!(c.max_rounds, 1);
+        assert_eq!(c.max_tokens, 1_000);
+        assert_eq!(c.max_tool_calls, 20);
     }
 }

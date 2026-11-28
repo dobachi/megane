@@ -117,3 +117,44 @@ describe('modeFor（入力欄ではモードのキーを効かせない）', () 
     expect(resolveKey('a', { mode: 'read', pending: null }).action).toBe('ai:chat');
   });
 });
+
+describe('Vim 風のカーソル移動', () => {
+  const vimRead = { mode: 'read', pending: null, cursor: 'vim' };
+
+  it('設定が Vim 風のときだけ hjkl などが効く', () => {
+    expect(resolveKey('j', vimRead).action).toBe('move:down');
+    expect(resolveKey('$', vimRead).action).toBe('move:lineEnd');
+    expect(resolveKey('G', vimRead).action).toBe('move:bottom');
+    expect(resolveKey('i', vimRead).action).toBe('mode:edit');
+    expect(resolveKey('j', read)).toEqual({ pending: null, consumed: false });
+  });
+
+  it('既存のキー（e・二打鍵）は Vim 風でも同じ', () => {
+    expect(resolveKey('e', vimRead).action).toBe('mode:edit');
+    expect(resolveKey('g', vimRead)).toEqual({ pending: 'g', consumed: true });
+    expect(resolveKey('d', { ...vimRead, pending: 'g' }).action).toBe('goto:definition');
+    expect(resolveKey('g', { ...vimRead, pending: 'g' }).action).toBe('move:top');
+    expect(resolveKey('g', { mode: 'read', pending: 'g' }).consumed).toBe(true);
+    expect(resolveKey('g', { mode: 'read', pending: 'g' }).action).toBeUndefined();
+  });
+
+  it('Ctrl+D / Ctrl+U は Vim 風の閲覧モードだけ', () => {
+    expect(resolveKey('Ctrl+d', vimRead).action).toBe('move:halfDown');
+    expect(resolveKey('Ctrl+d', read).consumed).toBe(false);
+    expect(resolveKey('Ctrl+d', { ...vimRead, mode: 'edit' }).consumed).toBe(false);
+  });
+
+  it('編集モードと入力欄では効かない', () => {
+    expect(resolveKey('j', { ...vimRead, mode: 'edit' }).consumed).toBe(false);
+    expect(resolveKey('j', { ...vimRead, mode: 'input' }).consumed).toBe(false);
+  });
+
+  it('キーガイドとヘルプに出る', () => {
+    expect(keyGuide({ ...vimRead }).items[0].label).toBe('移動');
+    expect(keyGuide({ ...vimRead, pending: 'g' }).items.some((i) => i.key === 'g')).toBe(true);
+    expect(keyGuide(read).items.some((i) => i.label === '移動')).toBe(false);
+    const all = helpSections().flatMap((s) => s.items.map((i) => i.key));
+    expect(all).toContain('Ctrl+d');
+    expect(all).toContain('g g');
+  });
+});

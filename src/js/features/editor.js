@@ -100,6 +100,23 @@ export function createEditor(parent, { onCursor } = {}) {
       });
       view.focus();
     },
+    /** 行の配列（Vim 風の移動の計算に使う）。 */
+    lines: () => view.state.doc.toString().split('\n'),
+    /** 画面に見えている行数。 */
+    pageLines() {
+      const h = view.scrollDOM.clientHeight || 600;
+      return Math.max(2, Math.floor(h / (view.defaultLineHeight || 18)));
+    },
+    /** カーソルを置く（ch は 0 始まりのコードポイント位置）。画面の外なら最小限だけ動かす。 */
+    setCursor(line, ch) {
+      const doc = view.state.doc;
+      const l = doc.line(Math.min(Math.max(1, line), doc.lines));
+      const pos = l.from + Math.min(offsetFromCol(l.text, ch + 1), l.length);
+      view.dispatch({
+        selection: { anchor: pos },
+        effects: EditorView.scrollIntoView(pos, { y: 'nearest' }),
+      });
+    },
     cursor() {
       const head = view.state.selection.main.head;
       const l = view.state.doc.lineAt(head);

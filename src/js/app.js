@@ -10,6 +10,9 @@ import { buildTree, flattenTree, expandTo } from './core/tree.js';
 import { graphToRows } from './core/hierarchy.js';
 import { createEditor } from './features/editor.js';
 import { createChat } from './features/chat.js';
+import { openSettings } from './features/settings.js';
+import { move, feedCount, MOTIONS } from './core/motions.js';
+import { loadCursor, storeCursor, cursorLabel } from './core/prefs.js';
 
 const $ = (id) => document.getElementById(id);
 const KEYGUIDE_KEY = 'megane.keyguide';
@@ -24,6 +27,9 @@ const state = {
   pending: null,
   theme: 'system',
   keyguide: true,
+  cursor: 'standard',
+  count: '',
+  goal: null,
   history: createHistory(),
   panel: { kind: 'hierarchy', direction: 'incoming' },
   discardArmed: null,
@@ -435,7 +441,8 @@ function showHelp() {
 
 function renderKeyGuide() {
   const bar = $('keyguide');
-  const g = keyGuide({ mode: state.mode, pending: state.pending });
+  const g = keyGuide({ mode: state.mode, pending: state.pending, cursor: state.cursor });
+  if (state.count) g.title = `${state.count}${g.title ? ` ${g.title}` : ' 回'}`;
   // ガイドをオフにしていても、二打鍵の途中の続きは出す（Tana と同じ）
   bar.hidden = !state.keyguide && !state.pending;
   const parts = [];
@@ -452,6 +459,57 @@ function setMode(mode) {
   m.textContent = mode === 'edit' ? '編集' : '閲覧';
   m.classList.toggle('edit', mode === 'edit');
   renderKeyGuide();
+}
+
+function setCursorStyle(style) {
+  state.cursor = style;
+  storeCursor(style, localStorage);
+  state.count = '';
+  renderKeyGuide();
+  status(`カーソル移動: ${cursorLabel(style)}`);
+}
+
+function setKeyguide(on) {
+  state.keyguide = on;
+  try {
+    localStorage.setItem(KEYGUIDE_KEY, on ? 'on' : 'off');
+  } catch {
+    // 保存できなくても切り替えは効かせる
+  }
+  renderKeyGuide();
+}
+
+function showSettings() {
+  openSettings({
+    invoke: state.invoke,
+    get: () => ({ theme: state.theme, cursor: state.cursor, keyguide: state.keyguide }),
+    setTheme,
+    setCursor: setCursorStyle,
+    setKeyguide,
+    status,
+  });
+}
+
+/** Vim 風の移動（閲覧モード）。上下では狙いの列を保つ。 */
+let moving = false;
+function moveCursor(motion, count) {
+  if (!state.path) return;
+  const c = editor.cursor();
+  const to = move(
+    editor.lines(),
+    { line: c.line, ch: c.col - 1, goal: state.goal ?? c.col - 1 },
+    motion,
+    { count, page: editor.pageLines() },
+  );
+  moving = true;
+  editor.setCursor(to.line, to.ch);
+  moving = false;
+  state.goal = to.goal;
+  // 大きな移動は「戻る」で戻れるように、元の位置と先の位置を履歴に積む
+  if (['top', 'bottom', 'matchBracket'].includes(motion) && to.line !== c.line) {
+    state.history.push({ path: state.path, line: c.line, col: c.col });
+    state.history.push({ path: state.path, line: to.line, col: to.ch + 1 });
+  }
 }
 
 function setTheme(mode) {
@@ -509,14 +567,9 @@ const ACTIONS = {
     setTheme(nextTheme(state.theme));
     status(`テーマ: ${themeLabel(state.theme)}`);
   },
-  'view:keyguide': () => {
-    state.keyguide = !state.keyguide;
-    try {
-      localStorage.setItem(KEYGUIDE_KEY, state.keyguide ? 'on' : 'off');
-    } catch {
-      // 保存できなくても切り替えは効かせる
-    }
-  },
+  'view:keyguide': () => setKeyguide(!state.keyguide),
+  'view:settings': showSettings,
+  ...Object.fromEntries(MOTIONS.map((m) => [`move:${m}`, (count) => moveCursor(m, count)])),
   'copy:path': () => state.path && copy(state.path),
   'copy:location': () => {
     const at = here();
@@ -547,19 +600,40 @@ function onKeyDown(ev) {
     }
     return;
   }
+  if (document.querySelector('.dialog.settings')) return;
   const key = normalizeKey(ev);
-  if (state.pending && key === 'Escape') {
+  const mode = modeFor(ev.target, state.mode);
+  // Vim 風の回数（5j など）。二打鍵の途中でも受ける（5gg）
+  if (state.cursor === 'vim' && mode === 'read' && !ev.ctrlKey && !ev.altKey && !ev.metaKey) {
+    const n = feedCount(key, state.count);
+    if (n !== null) {
+      state.count = n;
+      ev.preventDefault();
+      ev.stopPropagation();
+      return renderKeyGuide();
+    }
+  }
+  if ((state.pending || state.count) && key === 'Escape') {
+    state.count = '';
     state.pending = null;
     ev.preventDefault();
     return renderKeyGuide();
   }
-  const r = resolveKey(key, { mode: modeFor(ev.target, state.mode), pending: state.pending });
-  if (!r.consumed) return;
+  const r = resolveKey(key, { mode, pending: state.pending, cursor: state.cursor });
+  if (!r.consumed) {
+    state.count = '';
+    return;
+  }
   ev.preventDefault();
   ev.stopPropagation();
   state.pending = r.pending;
   renderKeyGuide();
-  if (r.action) ACTIONS[r.action]?.();
+  if (r.action) {
+    const count = state.count ? Number(state.count) : null;
+    state.count = '';
+    renderKeyGuide();
+    ACTIONS[r.action]?.(count);
+  }
 }
 
 // ---- 起動 ----
@@ -574,12 +648,14 @@ async function start() {
   applyTheme(state.theme, document.documentElement);
   try {
     state.keyguide = localStorage.getItem(KEYGUIDE_KEY) !== 'off';
+    state.cursor = loadCursor(localStorage);
   } catch {
     state.keyguide = true;
   }
 
   editor = createEditor($('editor'), {
     onCursor: (c, dirty) => {
+      if (!moving) state.goal = null;
       $('mode').textContent =
         `${state.mode === 'edit' ? '編集' : '閲覧'}${dirty ? ' ・未保存' : ''}`;
       status(state.path ? `${state.path}  行 ${c.line}, 列 ${c.col}` : '');
@@ -591,6 +667,7 @@ async function start() {
   $('overlay').addEventListener('click', (e) => e.target === $('overlay') && closeOverlay());
   $('search-open').addEventListener('click', symbolSearch);
   $('theme-toggle').addEventListener('click', ACTIONS['view:theme']);
+  $('settings-open').addEventListener('click', showSettings);
   for (const b of document.querySelectorAll('.dir-buttons button')) {
     b.addEventListener('click', () => showHierarchy(b.dataset.dir));
   }
@@ -619,9 +696,10 @@ async function start() {
   if (hint?.open) {
     const [path, line] = hint.open.split(':');
     await openLocation({ path, line: Number(line) || 1, col: 1 });
-    if (hint.panel && hint.panel !== 'chat') await showHierarchy(hint.panel);
+    if (hint.panel && !['chat', 'settings'].includes(hint.panel)) await showHierarchy(hint.panel);
   }
   if (hint?.panel === 'chat') ACTIONS['ai:chat']();
+  if (hint?.panel === 'settings') showSettings();
   // 起動時間の計測（H-08）。計測時以外は Rust 側で何もしない
   invoke('mark_ready').catch(() => {});
 }

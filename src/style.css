@@ -686,3 +686,60 @@ button:disabled {
   opacity: 0.6;
   cursor: default;
 }
+
+/* ---- 設定 ---- */
+.dialog.settings {
+  width: 560px;
+  max-width: calc(100vw - 32px);
+  padding-bottom: 14px;
+}
+.settings-section {
+  margin: 14px 16px 4px;
+  font-weight: 600;
+  font-size: 12px;
+  color: var(--muted);
+}
+.settings-row {
+  display: grid;
+  grid-template-columns: 220px 1fr;
+  gap: 4px 10px;
+  align-items: center;
+  padding: 5px 16px;
+}
+.settings-note {
+  grid-column: 2;
+}
+.settings-select,
+.settings-num {
+  height: 28px;
+  background: var(--input);
+  color: var(--fg);
+  border: 1px solid var(--ctl);
+  border-radius: 4px;
+  padding: 0 6px;
+  max-width: 220px;
+}
+.settings-actions {
+  display: flex;
+  gap: 8px;
+  justify-content: flex-end;
+  padding: 12px 16px 0;
+}
+
+/* ヘッダーは折り返さない。狭いときはプロジェクトのパスと検索欄から縮める */
+.bar > * {
+  white-space: nowrap;
+  flex-shrink: 0;
+}
+.bar > #project {
+  flex-shrink: 1;
+  min-width: 60px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.bar > .search-open {
+  flex-shrink: 1;
+  min-width: 140px;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}

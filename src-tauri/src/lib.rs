@@ -12,6 +12,7 @@ use tauri::{Emitter, Manager, State};
 pub mod ai;
 pub mod privileged;
 pub mod secrets;
+pub mod settings;
 
 struct AppState {
     registry: Registry,
@@ -183,6 +184,29 @@ async fn ai_models() -> Result<Vec<Value>, ToolError> {
         .map_err(|e| ToolError::new("internal", e.to_string()))?
 }
 
+fn app_data(state: &AppState) -> Result<PathBuf, ToolError> {
+    state
+        .app_data
+        .lock()
+        .ok()
+        .and_then(|d| d.clone())
+        .ok_or_else(|| ToolError::new("internal", "アプリのデータ領域が無い"))
+}
+
+#[tauri::command]
+fn ai_limits_get(state: State<'_, AppState>) -> Result<Limits, ToolError> {
+    Ok(settings::load(&app_data(&state)?).ai_limits)
+}
+
+#[tauri::command]
+fn ai_limits_set(state: State<'_, AppState>, limits: Limits) -> Result<Limits, ToolError> {
+    let dir = app_data(&state)?;
+    let mut s = settings::load(&dir);
+    s.ai_limits = limits.clamped();
+    settings::save(&dir, &s).map_err(|e| ToolError::new("io_error", e.to_string()))?;
+    Ok(s.ai_limits)
+}
+
 #[tauri::command]
 fn ai_reset(state: State<'_, AppState>) -> Result<(), ToolError> {
     let mut conv = state
@@ -221,13 +245,9 @@ fn ai_send<R: tauri::Runtime>(
             }
         }
     }
-    let log_dir = state
-        .app_data
-        .lock()
-        .ok()
-        .and_then(|d| d.clone())
-        .map(|d| ai::log_dir(&d))
-        .ok_or_else(|| ToolError::new("internal", "アプリのデータ領域が無い"))?;
+    let data = app_data(&state)?;
+    let log_dir = ai::log_dir(&data);
+    let limits = settings::load(&data).ai_limits;
     std::thread::spawn(move || {
         let state = app.state::<AppState>();
         let Ok(mut conv) = state.conv.try_lock() else {
@@ -253,7 +273,7 @@ fn ai_send<R: tauri::Runtime>(
             &mut conv,
             &text,
             editor.as_ref(),
-            Limits::default(),
+            limits,
             &mut |ev: UiEvent| {
                 let _ = app.emit("ai-event", &ev);
             },
@@ -420,6 +440,8 @@ pub fn run() {
             ai_set_key,
             ai_models,
             ai_reset,
+            ai_limits_get,
+            ai_limits_set,
             ai_send,
             call_tool,
             open_file,

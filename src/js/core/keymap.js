@@ -22,6 +22,32 @@ const SINGLES = {
   a: { action: 'ai:chat', label: 'AI と相談' },
 };
 
+/**
+ * Vim 風のカーソル移動（設定で「Vim 風」にしたときだけ、閲覧モードで効く）。
+ * 既存の二打鍵（g d など）と e（編集）はそのまま残し、i も編集モードの入口にする。
+ */
+const VIM_SINGLES = {
+  h: { action: 'move:left', label: '左' },
+  j: { action: 'move:down', label: '下' },
+  k: { action: 'move:up', label: '上' },
+  l: { action: 'move:right', label: '右' },
+  w: { action: 'move:wordNext', label: '次の単語' },
+  b: { action: 'move:wordPrev', label: '前の単語' },
+  0: { action: 'move:lineStart', label: '行頭' },
+  '^': { action: 'move:firstNonBlank', label: '行の最初の文字' },
+  $: { action: 'move:lineEnd', label: '行末' },
+  G: { action: 'move:bottom', label: '末尾の行（回数で行番号）' },
+  '{': { action: 'move:paraPrev', label: '前の空行' },
+  '}': { action: 'move:paraNext', label: '次の空行' },
+  '%': { action: 'move:matchBracket', label: '対応する括弧' },
+  i: { action: 'mode:edit', label: '編集モード' },
+};
+const VIM_CHORDS = {
+  'Ctrl+d': { action: 'move:halfDown', label: '半画面下' },
+  'Ctrl+u': { action: 'move:halfUp', label: '半画面上' },
+};
+const VIM_PREFIX_KEYS = { g: { g: { action: 'move:top', label: '先頭の行（回数で行番号）' } } };
+
 /** 二打鍵: リーダー → { 続きのキー → 動作 }。 */
 const PREFIXES = {
   g: {
@@ -40,6 +66,7 @@ const PREFIXES = {
     keys: {
       t: { action: 'view:theme', label: 'テーマ切替' },
       k: { action: 'view:keyguide', label: 'キーガイド' },
+      s: { action: 'view:settings', label: '設定' },
     },
   },
   y: {
@@ -84,10 +111,13 @@ export function modeFor(target, mode) {
 /**
  * キーを解決する。
  * @param {string} key normalizeKey の結果
- * @param {{mode: 'read'|'edit', pending: string|null}} state
+ * @param {{mode: 'read'|'edit'|'input', pending: string|null, cursor?: 'standard'|'vim'}} state
  * @returns {{action?: string, pending: string|null, consumed: boolean}}
  */
-export function resolveKey(key, { mode, pending }) {
+export function resolveKey(key, { mode, pending, cursor = 'standard' }) {
+  const vim = cursor === 'vim';
+  if (vim && mode === 'read' && VIM_CHORDS[key])
+    return { action: VIM_CHORDS[key].action, pending: null, consumed: true };
   const chord = CHORDS[key];
   if (chord) {
     const ok = !chord.modes || chord.modes.includes(mode);
@@ -97,14 +127,14 @@ export function resolveKey(key, { mode, pending }) {
   }
   if (mode !== 'read') return { pending: null, consumed: false };
   if (pending) {
-    const next = PREFIXES[pending]?.keys[key];
+    const next = PREFIXES[pending]?.keys[key] ?? (vim ? VIM_PREFIX_KEYS[pending]?.[key] : null);
     // 二打鍵の途中で知らないキーを押したら、取り消して何もしない（そのキーは食べる）
     return next
       ? { action: next.action, pending: null, consumed: true }
       : { pending: null, consumed: true };
   }
   if (PREFIXES[key]) return { pending: key, consumed: true };
-  const single = SINGLES[key];
+  const single = SINGLES[key] ?? (vim ? VIM_SINGLES[key] : null);
   return single
     ? { action: single.action, pending: null, consumed: true }
     : { pending: null, consumed: false };
@@ -115,10 +145,14 @@ export function resolveKey(key, { mode, pending }) {
  * @param {{mode: 'read'|'edit', pending: string|null}} state
  * @returns {{title: string|null, items: Array<{key: string, label: string}>}}
  */
-export function keyGuide({ mode, pending }) {
+export function keyGuide({ mode, pending, cursor = 'standard' }) {
   if (pending && PREFIXES[pending]) {
     const p = PREFIXES[pending];
-    const items = Object.entries(p.keys).map(([k, v]) => ({ key: k, label: v.label }));
+    const extra = cursor === 'vim' ? (VIM_PREFIX_KEYS[pending] ?? {}) : {};
+    const items = Object.entries({ ...p.keys, ...extra }).map(([k, v]) => ({
+      key: k,
+      label: v.label,
+    }));
     return {
       title: `${pending} ${p.title}…`,
       items: [...items, { key: 'Esc', label: '取り消し' }],
@@ -136,9 +170,11 @@ export function keyGuide({ mode, pending }) {
     };
   }
   const g = PREFIXES.g.keys;
+  const vimItems = cursor === 'vim' ? [{ key: 'hjkl w b', label: '移動' }] : [];
   return {
     title: null,
     items: [
+      ...vimItems,
       { key: 'g d', label: g.d.label },
       { key: 'g r', label: g.r.label },
       { key: 'g c', label: g.c.label },
@@ -162,9 +198,15 @@ export function helpSections() {
     title: `${leader} … ${p.title}`,
     items: Object.entries(p.keys).map(([k, v]) => ({ key: `${leader} ${k}`, label: v.label })),
   }));
+  const vim = [
+    ...Object.entries(VIM_SINGLES),
+    ...Object.entries(VIM_CHORDS),
+    ...Object.entries(VIM_PREFIX_KEYS.g).map(([k, v]) => [`g ${k}`, v]),
+  ].map(([k, v]) => ({ key: k, label: v.label }));
   return [
     { title: 'どこでも', items: chords },
     { title: '閲覧モード', items: singles },
     ...prefixes,
+    { title: 'Vim 風のカーソル移動（設定で切替。回数つき: 5j など）', items: vim },
   ];
 }
