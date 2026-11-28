@@ -61,6 +61,28 @@ const RUST: &str = r#"
 (mod_item name: (identifier) @name) @def.module
 "#;
 
+const JS: &str = r#"
+(class_declaration name: (identifier) @name) @def.class
+(function_declaration name: (identifier) @name) @def.function
+(generator_function_declaration name: (identifier) @name) @def.function
+(method_definition name: (property_identifier) @name) @def.method
+(variable_declarator name: (identifier) @name value: [(arrow_function) (function_expression)]) @def.function
+"#;
+
+const TS: &str = r#"
+(class_declaration name: (type_identifier) @name) @def.class
+(abstract_class_declaration name: (type_identifier) @name) @def.class
+(interface_declaration name: (type_identifier) @name) @def.interface
+(enum_declaration name: (identifier) @name) @def.enum
+(function_declaration name: (identifier) @name) @def.function
+(generator_function_declaration name: (identifier) @name) @def.function
+(method_definition name: (property_identifier) @name) @def.method
+(method_signature name: (property_identifier) @name) @def.method
+(abstract_method_signature name: (property_identifier) @name) @def.method
+(variable_declarator name: (identifier) @name value: [(arrow_function) (function_expression)]) @def.function
+(internal_module name: (identifier) @name) @def.namespace
+"#;
+
 /// 内側の関数をメソッドとみなす入れ物の種別。
 const CONTAINERS: &[&str] = &["class", "struct", "interface", "trait", "impl", "enum"];
 
@@ -73,6 +95,9 @@ fn query(lang: &str) -> Option<&'static Query> {
             ("c", C),
             ("cpp", CPP),
             ("rust", RUST),
+            ("javascript", JS),
+            ("typescript", TS),
+            ("tsx", TS),
         ]
         .into_iter()
         .map(|(l, src)| {
@@ -280,5 +305,42 @@ mod tests {
     #[test]
     fn unknown_language_is_none() {
         assert!(outline("markdown", "# x").is_none());
+    }
+
+    #[test]
+    fn javascript_outline() {
+        let src = "class Pane extends Base {\n  render() { draw(); }\n}\nfunction open(p) {}\nconst close = () => {};\nexport const pick = function () {};\nconst n = 1;\n";
+        assert_eq!(
+            summary("javascript", src),
+            vec![
+                ("Pane".into(), "class", 0),
+                ("render".into(), "method", 1),
+                ("open".into(), "function", 0),
+                ("close".into(), "function", 0),
+                ("pick".into(), "function", 0),
+            ]
+        );
+    }
+
+    #[test]
+    fn typescript_and_tsx_outline() {
+        let src = "interface Store { get(k: string): string; }\nabstract class Base { abstract run(): void; }\nclass Mem extends Base implements Store {\n  get(k: string) { return k; }\n}\nenum Mode { A }\nnamespace util { export function f() {} }\n";
+        let s = summary("typescript", src);
+        for want in [
+            ("Store".to_string(), "interface", 0),
+            ("get".to_string(), "method", 1),
+            ("Base".to_string(), "class", 0),
+            ("run".to_string(), "method", 1),
+            ("Mem".to_string(), "class", 0),
+            ("Mode".to_string(), "enum", 0),
+            ("util".to_string(), "namespace", 0),
+        ] {
+            assert!(s.contains(&want), "{want:?} が無い: {s:?}");
+        }
+        let tsx = summary(
+            "tsx",
+            "export function App() { return <div onClick={go}>x</div>; }\n",
+        );
+        assert_eq!(tsx, vec![("App".into(), "function", 0)]);
     }
 }

@@ -113,6 +113,10 @@ Megane の体験は次のループを速く回すことに尽きる。各段の�
 | Python | v1 | v1（pyright / basedpyright） | 2（M-3） | 構文層で近似（言語サーバに型階層が無い） |
 | Rust | v1 | v1（rust-analyzer） | 3（M-10） | 構文層で近似（言語サーバに型階層が無い） |
 | Java | v1 | v1（Eclipse JDT LS） | 4（M-10） | 言語サーバ |
+| JavaScript / TypeScript（TSX を含む） | v1 | v1.x（typescript-language-server） | 5（v1.x） | 構文層で近似 |
+
+上の表に無い言語のうち、JSON・HTML・CSS・Markdown・YAML・TOML・シェルは、構文強調だけを付けて閲覧・編集できる（解析の対象ではない）。
+JavaScript / TypeScript は利用者の要望（2026-11-29）で加えた。構文層は M-2 の時点で入っている。
 
 ### 7.1 機能要求（F）
 

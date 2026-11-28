@@ -59,6 +59,13 @@ const RUST_CALLS: &str = r#"
 (call_expression function: (field_expression field: (field_identifier) @member))
 "#;
 
+const JS_CALLS: &str = r#"
+(call_expression function: (identifier) @callee)
+(call_expression function: (member_expression property: (property_identifier) @member))
+(new_expression constructor: (identifier) @callee)
+(new_expression constructor: (member_expression property: (property_identifier) @member))
+"#;
+
 // @class は継承する側の名前、@base は基底の名前
 const PY_BASES: &str = r#"
 (class_definition name: (identifier) @class superclasses: (argument_list (identifier) @base))
@@ -78,10 +85,22 @@ const RUST_BASES: &str = r#"
 (trait_item name: (type_identifier) @class bounds: (trait_bounds (type_identifier) @base))
 "#;
 
+const JS_BASES: &str = r#"
+(class_declaration name: (identifier) @class (class_heritage (identifier) @base))
+(class_declaration name: (identifier) @class (class_heritage (member_expression property: (property_identifier) @base)))
+"#;
+const TS_BASES: &str = r#"
+(class_declaration name: (type_identifier) @class (class_heritage (extends_clause value: (identifier) @base)))
+(class_declaration name: (type_identifier) @class (class_heritage (implements_clause (type_identifier) @base)))
+(abstract_class_declaration name: (type_identifier) @class (class_heritage (extends_clause value: (identifier) @base)))
+(abstract_class_declaration name: (type_identifier) @class (class_heritage (implements_clause (type_identifier) @base)))
+(interface_declaration name: (type_identifier) @class (extends_type_clause (type_identifier) @base))
+"#;
+
 fn compiled(lang: &str, which: &str) -> Option<&'static Query> {
     static CACHE: OnceLock<Vec<(&'static str, &'static str, Query)>> = OnceLock::new();
     let all = CACHE.get_or_init(|| {
-        let table: [(&str, &str, &str); 9] = [
+        let table: [(&str, &str, &str); 15] = [
             ("python", "calls", PY_CALLS),
             ("java", "calls", JAVA_CALLS),
             ("c", "calls", C_CALLS),
@@ -91,6 +110,12 @@ fn compiled(lang: &str, which: &str) -> Option<&'static Query> {
             ("java", "bases", JAVA_BASES),
             ("cpp", "bases", CPP_BASES),
             ("rust", "bases", RUST_BASES),
+            ("javascript", "calls", JS_CALLS),
+            ("typescript", "calls", JS_CALLS),
+            ("tsx", "calls", JS_CALLS),
+            ("javascript", "bases", JS_BASES),
+            ("typescript", "bases", TS_BASES),
+            ("tsx", "bases", TS_BASES),
         ];
         table
             .into_iter()
@@ -336,5 +361,39 @@ mod tests {
             Some("helper".into())
         );
         assert_eq!(identifier_at("python", src, Pos { line: 2, col: 12 }), None);
+    }
+
+    #[test]
+    fn javascript_and_typescript_calls_and_bases() {
+        let js = "class A extends React.Component {}\nclass B extends A {}\nfunction f() {\n  g();\n  obj.h();\n  new Map();\n}\n";
+        assert_eq!(
+            calls("javascript", js),
+            vec![
+                c("g", Some("f"), false),
+                c("h", Some("f"), true),
+                c("Map", Some("f"), false),
+            ]
+        );
+        assert_eq!(
+            bases("javascript", js),
+            vec![("A".into(), "Component".into()), ("B".into(), "A".into())]
+        );
+        let ts =
+            "interface I extends J {}\nclass C extends D implements I {\n  m() { this.n(); }\n}\n";
+        assert_eq!(calls("typescript", ts), vec![c("n", Some("m"), true)]);
+        let mut b = bases("typescript", ts);
+        b.sort();
+        assert_eq!(
+            b,
+            vec![
+                ("C".into(), "D".into()),
+                ("C".into(), "I".into()),
+                ("I".into(), "J".into())
+            ]
+        );
+        assert_eq!(
+            identifier_at("typescript", ts, Pos { line: 3, col: 14 }),
+            Some("n".into())
+        );
     }
 }

@@ -75,6 +75,9 @@ fn lang_tag(path: &str) -> &'static str {
         Some("c") => "c",
         Some("cpp") => "cpp",
         Some("rust") => "rust",
+        Some("javascript") => "javascript",
+        Some("typescript") => "typescript",
+        Some("tsx") => "tsx",
         _ => "",
     }
 }

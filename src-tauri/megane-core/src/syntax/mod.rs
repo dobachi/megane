@@ -14,6 +14,9 @@ pub fn grammar(lang: &str) -> Option<Language> {
         "c" => tree_sitter_c::LANGUAGE.into(),
         "cpp" => tree_sitter_cpp::LANGUAGE.into(),
         "rust" => tree_sitter_rust::LANGUAGE.into(),
+        "javascript" => tree_sitter_javascript::LANGUAGE.into(),
+        "typescript" => tree_sitter_typescript::LANGUAGE_TYPESCRIPT.into(),
+        "tsx" => tree_sitter_typescript::LANGUAGE_TSX.into(),
         _ => return None,
     })
 }
@@ -31,7 +34,16 @@ mod tests {
 
     #[test]
     fn every_target_language_has_a_loadable_grammar() {
-        for lang in ["python", "java", "c", "cpp", "rust"] {
+        for lang in [
+            "python",
+            "java",
+            "c",
+            "cpp",
+            "rust",
+            "javascript",
+            "typescript",
+            "tsx",
+        ] {
             let mut p = Parser::new();
             p.set_language(&grammar(lang).unwrap())
                 .unwrap_or_else(|e| panic!("{lang}: {e}"));

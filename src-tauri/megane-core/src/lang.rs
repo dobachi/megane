@@ -11,6 +11,9 @@ pub fn detect(path: &Path) -> Option<&'static str> {
         "c" | "h" => Some("c"),
         "cc" | "cpp" | "cxx" | "hh" | "hpp" | "hxx" => Some("cpp"),
         "rs" => Some("rust"),
+        "js" | "mjs" | "cjs" | "jsx" => Some("javascript"),
+        "ts" | "mts" | "cts" => Some("typescript"),
+        "tsx" => Some("tsx"),
         _ => None,
     }
 }
@@ -27,6 +30,12 @@ mod tests {
         assert_eq!(detect(Path::new("x.h")), Some("c"));
         assert_eq!(detect(Path::new("x.HPP")), Some("cpp"));
         assert_eq!(detect(Path::new("main.rs")), Some("rust"));
+        assert_eq!(detect(Path::new("app.js")), Some("javascript"));
+        assert_eq!(detect(Path::new("a.JSX")), Some("javascript"));
+        assert_eq!(detect(Path::new("a.mts")), Some("typescript"));
+        assert_eq!(detect(Path::new("a.d.ts")), Some("typescript"));
+        assert_eq!(detect(Path::new("App.tsx")), Some("tsx"));
+        assert_eq!(detect(Path::new("data.json")), None);
     }
 
     #[test]
