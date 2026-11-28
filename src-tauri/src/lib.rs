@@ -1,14 +1,17 @@
 //! Megane の GUI（Tauri）。解析の処理は megane-core にあり、ここは道具層への入口と画面との橋渡しだけを持つ。
 
+use megane_core::agent::{Conversation, EditorContext, Limits, UiEvent};
 use megane_core::trust::TrustStore;
 use megane_core::{default_registry, Context, Registry, ToolError};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
-use tauri::{Manager, State};
+use tauri::{Emitter, Manager, State};
 
+pub mod ai;
 pub mod privileged;
+pub mod secrets;
 
 struct AppState {
     registry: Registry,
@@ -22,6 +25,12 @@ struct AppState {
     approved: Mutex<std::collections::BTreeSet<String>>,
     /// 信頼の保存先（アプリのデータ領域。D-27）。起動時に setup で開く
     trust: Mutex<Option<TrustStore>>,
+    /// 外部送信の許可（プロジェクトごと。NFR-07）。保存の仕組みは信頼と同じ
+    consent: Mutex<Option<TrustStore>>,
+    /// アプリのデータ領域
+    app_data: Mutex<Option<PathBuf>>,
+    /// アプリ内 AI との会話（1つ。送信中はロックで排他する）
+    conv: Mutex<Conversation>,
 }
 
 /// 保存の可否（純粋な判定。D-26）。
@@ -119,6 +128,146 @@ fn grant_trust<R: tauri::Runtime>(
         .grant(&root, now)
         .map_err(|e| ToolError::new("io_error", e.to_string()))?;
     Ok(true)
+}
+
+fn now_secs() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+}
+
+fn current_root(state: &AppState) -> Result<PathBuf, ToolError> {
+    state
+        .ctx
+        .lock()
+        .ok()
+        .and_then(|c| c.as_ref().map(|c| c.root.clone()))
+        .ok_or_else(|| ToolError::new("no_project", "プロジェクトが開かれていない"))
+}
+
+/// AI の状態: キーの有無と保管場所、このプロジェクトでの送信の許可。キー自体は返さない（D-06）。
+#[tauri::command]
+fn ai_status(state: State<'_, AppState>) -> Value {
+    let key = secrets::get_key();
+    let consented = current_root(&state)
+        .ok()
+        .and_then(|root| {
+            state
+                .consent
+                .lock()
+                .ok()
+                .and_then(|c| c.as_ref().map(|c| c.is_trusted(&root)))
+        })
+        .unwrap_or(false);
+    serde_json::json!({
+        "has_key": key.is_some(),
+        "storage": key.map(|(_, s)| s),
+        "consented": consented,
+    })
+}
+
+#[tauri::command]
+fn ai_set_key(key: String) -> Result<secrets::Storage, ToolError> {
+    if key.trim().is_empty() {
+        return Err(ToolError::invalid_input("キーが空"));
+    }
+    secrets::set_key(&key).map_err(|e| ToolError::new("io_error", e.to_string()))
+}
+
+#[tauri::command]
+async fn ai_models() -> Result<Vec<Value>, ToolError> {
+    let (key, _) = secrets::get_key().ok_or_else(|| ToolError::new("no_key", "API キーが無い"))?;
+    tauri::async_runtime::spawn_blocking(move || ai::models(&key))
+        .await
+        .map_err(|e| ToolError::new("internal", e.to_string()))?
+}
+
+#[tauri::command]
+fn ai_reset(state: State<'_, AppState>) -> Result<(), ToolError> {
+    let mut conv = state
+        .conv
+        .try_lock()
+        .map_err(|_| ToolError::new("busy", "応答の途中"))?;
+    *conv = Conversation::default();
+    Ok(())
+}
+
+/// AI に送る。最初の送信はプロジェクトごとにネイティブで確認する。応答はイベントで流す
+/// （ai-event: 本文の断片と道具の実行、ai-done: 結果、ai-error: 失敗）。
+#[tauri::command]
+fn ai_send<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+    text: String,
+    model: String,
+    editor: Option<EditorContext>,
+) -> Result<(), ToolError> {
+    let (key, _) = secrets::get_key().ok_or_else(|| ToolError::new("no_key", "API キーが無い"))?;
+    let root = current_root(&state)?;
+    let consented = state
+        .consent
+        .lock()
+        .ok()
+        .and_then(|c| c.as_ref().map(|c| c.is_trusted(&root)))
+        .unwrap_or(false);
+    if !consented {
+        if !privileged::confirm(&app, privileged::Privileged::SendExternal, "OpenRouter") {
+            return Err(ToolError::new("cancelled", "送信をやめた"));
+        }
+        if let Ok(mut c) = state.consent.lock() {
+            if let Some(c) = c.as_mut() {
+                let _ = c.grant(&root, now_secs());
+            }
+        }
+    }
+    let log_dir = state
+        .app_data
+        .lock()
+        .ok()
+        .and_then(|d| d.clone())
+        .map(|d| ai::log_dir(&d))
+        .ok_or_else(|| ToolError::new("internal", "アプリのデータ領域が無い"))?;
+    std::thread::spawn(move || {
+        let state = app.state::<AppState>();
+        let Ok(mut conv) = state.conv.try_lock() else {
+            let _ = app.emit("ai-error", ToolError::new("busy", "前の応答の途中"));
+            return;
+        };
+        let ctx = match state.ctx.lock().ok().and_then(|c| c.clone()) {
+            Some(c) => c,
+            None => return,
+        };
+        let mut transport = ai::HttpTransport {
+            key,
+            log_dir,
+            project: root,
+        };
+        let ex = megane_core::exclusion::Exclusion::default();
+        let result = megane_core::agent::run_turn(
+            &mut transport,
+            &state.registry,
+            &ctx,
+            &ex,
+            &model,
+            &mut conv,
+            &text,
+            editor.as_ref(),
+            Limits::default(),
+            &mut |ev: UiEvent| {
+                let _ = app.emit("ai-event", &ev);
+            },
+        );
+        match result {
+            Ok(r) => {
+                let _ = app.emit("ai-done", &r);
+            }
+            Err(e) => {
+                let _ = app.emit("ai-error", &e);
+            }
+        }
+    });
+    Ok(())
 }
 
 /// 開いているプロジェクトのルート（表示用）。
@@ -240,6 +389,9 @@ pub fn run() {
         opened: Mutex::new(Default::default()),
         approved: Mutex::new(Default::default()),
         trust: Mutex::new(None),
+        consent: Mutex::new(None),
+        app_data: Mutex::new(None),
+        conv: Mutex::new(Conversation::default()),
     };
 
     tauri::Builder::default()
@@ -247,9 +399,16 @@ pub fn run() {
         .manage(state)
         .setup(|app| {
             let dir = app.path().app_data_dir()?;
-            let store = TrustStore::open(dir.join("trust.json"));
-            if let Ok(mut t) = app.state::<AppState>().trust.lock() {
-                *t = Some(store);
+            let st = app.state::<AppState>();
+            if let Ok(mut t) = st.trust.lock() {
+                *t = Some(TrustStore::open(dir.join("trust.json")));
+            }
+            if let Ok(mut c) = st.consent.lock() {
+                *c = Some(TrustStore::open(dir.join("send_consent.json")));
+            }
+            ai::prune_logs(&ai::log_dir(&dir), now_secs());
+            if let Ok(mut d) = st.app_data.lock() {
+                *d = Some(dir);
             }
             Ok(())
         })
@@ -257,6 +416,11 @@ pub fn run() {
             project_root,
             project_info,
             grant_trust,
+            ai_status,
+            ai_set_key,
+            ai_models,
+            ai_reset,
+            ai_send,
             call_tool,
             open_file,
             save_file,

@@ -4,7 +4,7 @@
 UNAME_S := $(shell uname -s)
 
 # Linux (Debian/Ubuntu) で必要な apt パッケージ（Tauri v2）
-APT_DEPS := libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libayatana-appindicator3-dev librsvg2-dev pkg-config
+APT_DEPS := libwebkit2gtk-4.1-dev build-essential curl wget file libssl-dev libayatana-appindicator3-dev librsvg2-dev libdbus-1-dev pkg-config
 
 help:
 	@echo "Megane (眼鏡) - AI と一緒にコードを読むための軽量ワークベンチ"

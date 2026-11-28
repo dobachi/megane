@@ -23,6 +23,11 @@ tauri-plugin-dialog = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 megane-core = { path = "megane-core" }
+# OpenRouter との通信（C-08）。TLS の実装は Tana と同じく ring を自分で選ぶ
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["ring"] }
+# API キーの保管（NFR-06）。鍵ストアが無い環境（WSL など）ではファイルに退避する（secrets.rs）
+keyring = { version = "3", features = ["apple-native", "windows-native", "sync-secret-service", "crypto-rust"] }
 
 [dev-dependencies]
 tempfile = "3"
