@@ -166,6 +166,44 @@ pub fn default_registry() -> Registry {
         },
         crate::symbols::search_symbols_tool,
     );
+    reg.register(
+        ToolSpec {
+            name: "read_code".into(),
+            group: Group::Analysis,
+            description:
+                "ファイルの指定範囲を行番号付きで返す（本文を返した範囲を content_ranges に添える）"
+                    .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string" },
+                    "start_line": { "type": "integer", "minimum": 1 },
+                    "end_line": { "type": "integer", "minimum": 1 }
+                },
+                "required": ["path"]
+            }),
+        },
+        crate::text::read_code_tool,
+    );
+    reg.register(
+        ToolSpec {
+            name: "search_text".into(),
+            group: Group::Analysis,
+            description: "正規表現でプロジェクト横断のテキスト検索をする（.gitignore に従う）"
+                .into(),
+            input_schema: json!({
+                "type": "object",
+                "properties": {
+                    "pattern": { "type": "string" },
+                    "path": { "type": "string" },
+                    "case_insensitive": { "type": "boolean" },
+                    "limit": { "type": "integer", "minimum": 1, "maximum": 5000 }
+                },
+                "required": ["pattern"]
+            }),
+        },
+        crate::text::search_text_tool,
+    );
     let target_props = json!({
         "symbol_id": { "type": "string", "description": "path#行:列（search_symbols などが返す）" },
         "path": { "type": "string" },

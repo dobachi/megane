@@ -13,6 +13,8 @@ serde_json = "1"
 ignore = "0.4"
 # 構文層 C-02（D-03, H-05）。文法クレートは tree-sitter-language 経由で本体と組み合わせる
 tree-sitter = "0.27"
+# テキスト検索（FR-21）。軽量方針（PR-5）に合わせ regex より小さい regex-lite（Tana と同じ）
+regex-lite = "0.1"
 tree-sitter-python = "0.25"
 tree-sitter-java = "0.23"
 tree-sitter-c = "0.24"
