@@ -3,6 +3,9 @@
 # 書式に乗っていない文書で「測定できない」NG になることを見る。
 # 使い方: tools/docgate/test_docgate.sh    終了コード: 0=全件一致 / 1=食い違い
 cd "$(dirname "$0")"
+# git は更新時刻を保存しないので、「書き出し忘れ」の fixture は実行のたびに時刻を作る
+touch fixtures/diagram_stale/diagrams/usage-loop.drawio
+touch -d '2026-01-01' fixtures/diagram_stale/diagrams/usage-loop.drawio.svg
 f=fixtures
 cc() { echo "$f/$1/CONCEPT.md $f/$1/DESIGN.md"; }
 CASES=(

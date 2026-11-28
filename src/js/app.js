@@ -33,6 +33,8 @@ async function start() {
   list.replaceChildren(...res.value.items.map((item) => fileItem(document, item)));
   const more = res.value.next_cursor ? '（続きあり）' : '';
   setStatus(`${res.value.total} ファイル${more}`);
+  // 起動時間の計測（H-08）。計測時以外は Rust 側で何もしない
+  invoke('mark_ready').catch(() => {});
 }
 
 window.addEventListener('DOMContentLoaded', start);

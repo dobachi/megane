@@ -1,0 +1,5 @@
+# 改行は LF に固定する（Windows の CI で prettier が全ファイルを違反と判定しないように）
+* text=auto eol=lf
+*.png binary
+*.ico binary
+*.icns binary

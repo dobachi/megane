@@ -4,6 +4,7 @@ use megane_core::{default_registry, Context, Registry, ToolError};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
+use std::time::Instant;
 use tauri::State;
 
 pub mod privileged;
@@ -11,6 +12,9 @@ pub mod privileged;
 struct AppState {
     registry: Registry,
     ctx: Mutex<Option<Context>>,
+    /// 起動時間の計測（H-08）。MEGANE_MEASURE が付いているときだけ使う
+    started: Instant,
+    measure: bool,
 }
 
 /// 開くプロジェクトのルートを決める純粋関数。
@@ -45,8 +49,17 @@ fn call_tool(state: State<'_, AppState>, name: String, input: Value) -> Result<V
     state.registry.call(ctx, &name, &input)
 }
 
+/// 画面が最初の一覧を描き終えたことを受け取る。計測時だけ経過時間を標準エラーに出す（H-08, NFR-01）。
+#[tauri::command]
+fn mark_ready(state: State<'_, AppState>) {
+    if state.measure {
+        eprintln!("megane-ready-ms {}", state.started.elapsed().as_millis());
+    }
+}
+
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    let started = Instant::now();
     let arg = std::env::args().nth(1);
     let env = std::env::var("MEGANE_ROOT").ok();
     let cwd = std::env::current_dir().ok();
@@ -54,12 +67,18 @@ pub fn run() {
     let state = AppState {
         registry: default_registry(),
         ctx: Mutex::new(root.map(|root| Context { root })),
+        started,
+        measure: std::env::var_os("MEGANE_MEASURE").is_some(),
     };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
-        .invoke_handler(tauri::generate_handler![project_root, call_tool])
+        .invoke_handler(tauri::generate_handler![
+            project_root,
+            call_tool,
+            mark_ready
+        ])
         .run(tauri::generate_context!())
         .expect("Megane の起動に失敗した");
 }
