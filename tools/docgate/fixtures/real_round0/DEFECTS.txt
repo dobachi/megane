@@ -1,0 +1,1 @@
+1|trace_coverage(real_round0): Must NFR 3件が C に未割当 / ids: C-11,C-14,NFR-05 孤立（2026-11-28 初回ゲートで検出）
