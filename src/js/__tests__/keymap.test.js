@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeKey, resolveKey, keyGuide, helpSections } from '../core/keymap.js';
+import { normalizeKey, resolveKey, keyGuide, helpSections, modeFor } from '../core/keymap.js';
 
 const read = { mode: 'read', pending: null };
 const edit = { mode: 'edit', pending: null };
@@ -85,5 +85,35 @@ describe('helpSections', () => {
     for (const item of keyGuide(read).items.filter((i) => !['v', 'y'].includes(i.key))) {
       expect(all).toContain(norm(item.key));
     }
+  });
+});
+
+describe('modeFor（入力欄ではモードのキーを効かせない）', () => {
+  const input = { tagName: 'TEXTAREA', closest: () => null };
+  const cm = {
+    tagName: 'DIV',
+    isContentEditable: true,
+    closest: (s) => (s === '.cm-editor' ? {} : null),
+  };
+
+  it('チャットの入力欄では a や g を食べない', () => {
+    expect(modeFor(input, 'read')).toBe('input');
+    expect(resolveKey('a', { mode: modeFor(input, 'read'), pending: null }).consumed).toBe(false);
+    expect(resolveKey('g', { mode: modeFor(input, 'read'), pending: null }).consumed).toBe(false);
+  });
+
+  it('入力欄でも Ctrl+T などは効き、編集専用の Ctrl+S は効かない', () => {
+    expect(resolveKey('Ctrl+t', { mode: 'input', pending: null }).action).toBe('symbol:search');
+    expect(resolveKey('Ctrl+s', { mode: 'input', pending: null }).consumed).toBe(false);
+  });
+
+  it('エディタの中は今のモードのまま', () => {
+    expect(modeFor(cm, 'read')).toBe('read');
+    expect(modeFor(cm, 'edit')).toBe('edit');
+    expect(modeFor(null, 'read')).toBe('read');
+  });
+
+  it('閲覧モードの a は AI と相談', () => {
+    expect(resolveKey('a', { mode: 'read', pending: null }).action).toBe('ai:chat');
   });
 });

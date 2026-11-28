@@ -36,18 +36,25 @@
         <div id="editor" class="editor"></div>
       </section>
       <section class="right">
-        <div class="panel-head">
-          <span id="panel-title" class="panel-title">呼び出し階層</span>
-          <span id="panel-sub" class="muted"></span>
+        <div class="right-tabs" role="tablist">
+          <button type="button" id="tab-analysis" class="tab on" role="tab">解析</button>
+          <button type="button" id="tab-chat" class="tab" role="tab">AI と相談（a）</button>
         </div>
-        <div class="dir-buttons">
-          <button type="button" data-dir="incoming">呼び出し元</button>
-          <button type="button" data-dir="outgoing">呼び出し先</button>
-          <button type="button" data-dir="supertypes">親型</button>
-          <button type="button" data-dir="subtypes">子型</button>
+        <div id="analysis" class="pane">
+          <div class="panel-head">
+            <span id="panel-title" class="panel-title">呼び出し階層</span>
+            <span id="panel-sub" class="muted"></span>
+          </div>
+          <div class="dir-buttons">
+            <button type="button" data-dir="incoming">呼び出し元</button>
+            <button type="button" data-dir="outgoing">呼び出し先</button>
+            <button type="button" data-dir="supertypes">親型</button>
+            <button type="button" data-dir="subtypes">子型</button>
+          </div>
+          <ul id="panel-list" class="panel-list"></ul>
+          <div id="panel-note" class="panel-note muted"></div>
         </div>
-        <ul id="panel-list" class="panel-list"></ul>
-        <div id="panel-note" class="panel-note muted"></div>
+        <div id="chat" class="pane chat" hidden></div>
       </section>
     </div>
     <div id="keyguide" class="keyguide" aria-label="キーガイド"></div>

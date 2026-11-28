@@ -105,6 +105,15 @@ export function createEditor(parent, { onCursor } = {}) {
       const l = view.state.doc.lineAt(head);
       return { line: l.number, col: colFromOffset(l.text, head - l.from) };
     },
+    /** 選択範囲（無ければ null）。行単位で添付するので、選択を含む行全体を返す。 */
+    selection() {
+      const { from, to } = view.state.selection.main;
+      if (from === to) return null;
+      const doc = view.state.doc;
+      const a = doc.lineAt(from);
+      const b = doc.lineAt(to);
+      return { text: doc.sliceString(a.from, b.to), startLine: a.number, endLine: b.number };
+    },
     text: () => view.state.doc.toString(),
     isDirty: () => view.state.doc.toString() !== saved,
     markSaved() {

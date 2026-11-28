@@ -3,12 +3,13 @@
 
 import { callTool } from './core/tools.js';
 import { el } from './core/dom.js';
-import { normalizeKey, resolveKey, keyGuide, helpSections } from './core/keymap.js';
+import { normalizeKey, resolveKey, keyGuide, helpSections, modeFor } from './core/keymap.js';
 import { loadTheme, storeTheme, nextTheme, applyTheme, themeLabel } from './core/theme.js';
 import { createHistory } from './core/navhistory.js';
 import { buildTree, flattenTree, expandTo } from './core/tree.js';
 import { graphToRows } from './core/hierarchy.js';
 import { createEditor } from './features/editor.js';
+import { createChat } from './features/chat.js';
 
 const $ = (id) => document.getElementById(id);
 const KEYGUIDE_KEY = 'megane.keyguide';
@@ -143,6 +144,41 @@ async function openLocation(loc, { record = true } = {}) {
   if (record) state.history.push({ path: loc.path, line: loc.line ?? 1, col: loc.col ?? 1 });
 }
 
+// ---- 右の区画（解析 / AI と相談） ----
+
+let chat = null;
+
+function showPane(which) {
+  $('analysis').hidden = which !== 'analysis';
+  $('chat').hidden = which !== 'chat';
+  $('tab-analysis').classList.toggle('on', which === 'analysis');
+  $('tab-chat').classList.toggle('on', which === 'chat');
+  if (which === 'chat' && !chat) {
+    chat = createChat({
+      root: $('chat'),
+      invoke: state.invoke,
+      listen: (name, fn) => window.__TAURI__?.event?.listen(name, fn),
+      openLocation: (loc) => openLocation(loc),
+      editorContext,
+      status,
+    });
+  }
+}
+
+/** AI に添える文脈（FR-39）。ファイルを開いていなければ添えない。 */
+function editorContext() {
+  const at = here();
+  if (!at) return null;
+  const sel = editor.selection();
+  return {
+    path: at.path,
+    line: at.line,
+    col: at.col,
+    selection: sel?.text ?? null,
+    selection_start_line: sel?.startLine ?? null,
+  };
+}
+
 function here() {
   if (!state.path) return null;
   return { path: state.path, ...editor.cursor() };
@@ -164,6 +200,7 @@ function setDirButtons(direction) {
 }
 
 function panelRows(rows, note) {
+  showPane('analysis');
   $('panel-list').replaceChildren(...rows);
   $('panel-note').textContent = note ?? '';
 }
@@ -458,6 +495,10 @@ const ACTIONS = {
   'mode:edit': () => state.path && setMode('edit'),
   'mode:read': () => setMode('read'),
   'help:open': showHelp,
+  'ai:chat': () => {
+    showPane('chat');
+    chat?.focus();
+  },
   'goto:definition': gotoDefinition,
   'goto:references': showReferences,
   'hier:incoming': () => showHierarchy('incoming'),
@@ -512,7 +553,7 @@ function onKeyDown(ev) {
     ev.preventDefault();
     return renderKeyGuide();
   }
-  const r = resolveKey(key, { mode: state.mode, pending: state.pending });
+  const r = resolveKey(key, { mode: modeFor(ev.target, state.mode), pending: state.pending });
   if (!r.consumed) return;
   ev.preventDefault();
   ev.stopPropagation();
@@ -553,6 +594,8 @@ async function start() {
   for (const b of document.querySelectorAll('.dir-buttons button')) {
     b.addEventListener('click', () => showHierarchy(b.dataset.dir));
   }
+  $('tab-analysis').addEventListener('click', () => showPane('analysis'));
+  $('tab-chat').addEventListener('click', ACTIONS['ai:chat']);
 
   await refreshProject();
   $('trust').addEventListener('click', async () => {
@@ -576,8 +619,9 @@ async function start() {
   if (hint?.open) {
     const [path, line] = hint.open.split(':');
     await openLocation({ path, line: Number(line) || 1, col: 1 });
-    if (hint.panel) await showHierarchy(hint.panel);
+    if (hint.panel && hint.panel !== 'chat') await showHierarchy(hint.panel);
   }
+  if (hint?.panel === 'chat') ACTIONS['ai:chat']();
   // 起動時間の計測（H-08）。計測時以外は Rust 側で何もしない
   invoke('mark_ready').catch(() => {});
 }

@@ -19,6 +19,7 @@ const CHORDS = {
 const SINGLES = {
   e: { action: 'mode:edit', label: '編集モード' },
   '?': { action: 'help:open', label: 'ヘルプ' },
+  a: { action: 'ai:chat', label: 'AI と相談' },
 };
 
 /** 二打鍵: リーダー → { 続きのキー → 動作 }。 */
@@ -63,6 +64,21 @@ export function normalizeKey(ev) {
   if (ev.shiftKey && (mods.length > 0 || !isChar)) mods.push('Shift');
   const key = isChar && mods.length > 0 ? ev.key.toLowerCase() : ev.key;
   return mods.length > 0 ? `${mods.join('+')}+${key}` : key;
+}
+
+/**
+ * キーを受けた要素から、キーの解決に使うモードを決める。
+ * エディタ以外の入力欄（チャットの入力など）では 'input' とし、修飾つきのキーしか効かせない。
+ * @param {{tagName?: string, isContentEditable?: boolean, closest?: Function}|null} target
+ * @param {'read'|'edit'} mode
+ */
+export function modeFor(target, mode) {
+  const tag = target?.tagName;
+  const inEditor = typeof target?.closest === 'function' && target.closest('.cm-editor');
+  if (inEditor) return mode;
+  if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT' || target?.isContentEditable)
+    return 'input';
+  return mode;
 }
 
 /**
