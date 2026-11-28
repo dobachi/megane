@@ -14,7 +14,7 @@ from pathlib import Path
 KIND = "spec"
 KINDS = "PR|P|G|FR|NFR|C|T|D|H|Q|S|M"
 CRITERIA_COLS = ("受入基準", "基準")
-PARITY_CATEGORY = "解析"          # この分類の FR は AI の道具（T）を持たねばならない
+PARITY_CATEGORIES = ("解析", "レビュー")  # この分類の FR は AI の道具（T）を持たねばならない
 DESIGNED_PRIORITIES = ("M", "S")  # コンポーネントとマイルストーンへの割り当てを求める優先度
 NOT_GUARANTEED = [
     "受入基準が検証可能な文になっているかは見ない（空でないことだけ）",
@@ -86,9 +86,9 @@ def main():
             ng.append(f"R4 {k}: 優先度 {pr} だがどのマイルストーンにも無い")  # R4
         if k.startswith("FR-") and pr == "W" and k in scheduled:
             ng.append(f"R7 {k}: Won't なのにマイルストーンに入っている")
-        if (k.startswith("FR-") and r.get("分類") == PARITY_CATEGORY
+        if (k.startswith("FR-") and r.get("分類") in PARITY_CATEGORIES
                 and pr != "W" and k not in tooled):            # R5 道具のパリティ
-            ng.append(f"R5 {k}: 解析機能だが AI の道具（T）が無い")
+            ng.append(f"R5 {k}: {r.get('分類')}機能だが AI の道具（T）が無い")
     for k, r in rows.items():                                  # R6 道具の配線
         if k.startswith("T-") and not (ID_RE.search(r.get("対応FR", ""))
                                        and ID_RE.search(r.get("実装C", ""))):

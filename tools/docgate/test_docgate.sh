@@ -18,6 +18,7 @@ CASES=(
   "1|trace_coverage.py $(cc no_tool)"
   "1|trace_coverage.py $(cc no_component)"
   "1|trace_coverage.py $(cc empty_criteria)"
+  "1|trace_coverage.py $(cc review_no_tool)"
   "1|decisions.py $(cc unverified_fix)"
   "1|decisions.py $(cc open_q_no_rec)"
   "0|decisions.py $(cc open_q)"
