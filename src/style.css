@@ -28,6 +28,16 @@
   --tok-number: #a3531f;
   --tok-def: #0b5f78;
   --tok-type: #7a5200;
+  --tok-fn: #1d5fb8;
+  --tok-macro: #a3307c;
+  --tok-ns: #4d6b1f;
+  --tok-prop: #8a3d5e;
+  --tok-self: #b02a37;
+  --tok-meta: #8f5a00;
+  --tok-const: #a3531f;
+  --tok-op: #55606b;
+  --tok-punct: #59646f;
+  --tok-tag: #17665f;
   font-family: 'IBM Plex Sans JP', 'Hiragino Sans', 'Yu Gothic UI', sans-serif;
   font-size: 13px;
   --mono: 'JetBrains Mono', ui-monospace, 'Cascadia Mono', monospace;
@@ -62,6 +72,16 @@
     --tok-number: #f0b27a;
     --tok-def: #7fcde0;
     --tok-type: #e8c47a;
+    --tok-fn: #8ab8ff;
+    --tok-macro: #f0a0d4;
+    --tok-ns: #b9d68f;
+    --tok-prop: #e6a6c4;
+    --tok-self: #ff9e9e;
+    --tok-meta: #e0b062;
+    --tok-const: #f0b27a;
+    --tok-op: #a9b4be;
+    --tok-punct: #8b96a1;
+    --tok-tag: #7fd4cc;
     color-scheme: dark;
   }
 }
@@ -94,6 +114,16 @@
   --tok-number: #f0b27a;
   --tok-def: #7fcde0;
   --tok-type: #e8c47a;
+  --tok-fn: #8ab8ff;
+  --tok-macro: #f0a0d4;
+  --tok-ns: #b9d68f;
+  --tok-prop: #e6a6c4;
+  --tok-self: #ff9e9e;
+  --tok-meta: #e0b062;
+  --tok-const: #f0b27a;
+  --tok-op: #a9b4be;
+  --tok-punct: #8b96a1;
+  --tok-tag: #7fd4cc;
   color-scheme: dark;
 }
 html,
@@ -331,17 +361,70 @@ li.sel {
   font-style: italic;
 }
 .tok-number,
-.tok-bool,
 .tok-atom {
   color: var(--tok-number);
 }
-.tok-definition,
-.tok-variableName.tok-definition {
+.tok-def {
   color: var(--tok-def);
+  font-weight: 600;
 }
-.tok-typeName,
-.tok-className {
+.tok-type {
   color: var(--tok-type);
+}
+.tok-function {
+  color: var(--tok-fn);
+}
+.tok-macro {
+  color: var(--tok-macro);
+}
+.tok-namespace {
+  color: var(--tok-ns);
+}
+.tok-property {
+  color: var(--tok-prop);
+}
+.tok-self {
+  color: var(--tok-self);
+  font-style: italic;
+}
+.tok-meta {
+  color: var(--tok-meta);
+}
+.tok-constant {
+  color: var(--tok-const);
+}
+.tok-operator {
+  color: var(--tok-op);
+}
+.tok-punctuation {
+  color: var(--tok-punct);
+}
+.tok-tag {
+  color: var(--tok-tag);
+}
+.tok-heading {
+  color: var(--tok-def);
+  font-weight: 700;
+}
+.tok-link {
+  color: var(--tok-fn);
+  text-decoration: underline;
+}
+.tok-emphasis {
+  font-style: italic;
+}
+.tok-strong {
+  font-weight: 700;
+}
+.tok-inserted {
+  color: var(--tok-string);
+}
+.tok-deleted {
+  color: var(--tok-self);
+}
+.tok-invalid {
+  color: var(--warn);
+  text-decoration: underline wavy;
 }
 
 .right {

@@ -13,7 +13,7 @@ import {
   keymap,
 } from '@codemirror/view';
 import { syntaxHighlighting, bracketMatching, indentOnInput } from '@codemirror/language';
-import { classHighlighter } from '@lezer/highlight';
+import { megaHighlighter } from '../core/highlight.js';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 // 言語の構文定義は、その言語のファイルを開いたときに読み込む（起動を軽くする。NFR-01）
@@ -57,7 +57,7 @@ export function createEditor(parent, { onCursor } = {}) {
     bracketMatching(),
     indentOnInput(),
     highlightSelectionMatches(),
-    syntaxHighlighting(classHighlighter),
+    syntaxHighlighting(megaHighlighter),
     keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
     lang.of([]),
     ro.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
