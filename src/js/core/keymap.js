@@ -1,0 +1,153 @@
+// keymap.js — キーの割り当ての真実源（D-29）。ヘルプ・キーガイド・テストは、すべてここを読む。
+//
+// 方針は Tana と同じ: よく使う操作と慣習的なキーは1打、頻度の低い操作は二打鍵（リーダー＋1キー）。
+// エディタは既定で「閲覧モード」（読み取り専用）で、1文字のキーと二打鍵はこのモードでだけ効く。
+// 「編集モード」では Ctrl などの修飾つきのキーだけが効き、Esc で閲覧モードに戻る。
+
+/** 修飾つき・特殊キー（両モードで効く）。キーは normalizeKey の形。 */
+const CHORDS = {
+  'Ctrl+t': { action: 'symbol:search', label: 'シンボル検索' },
+  'Ctrl+Shift+f': { action: 'text:search', label: 'テキスト検索' },
+  'Alt+ArrowLeft': { action: 'nav:back', label: '戻る' },
+  'Alt+ArrowRight': { action: 'nav:forward', label: '進む' },
+  'Ctrl+s': { action: 'file:save', label: '保存', modes: ['edit'] },
+  Escape: { action: 'mode:read', label: '閲覧モードへ', modes: ['edit'] },
+  F1: { action: 'help:open', label: 'ヘルプ' },
+};
+
+/** 閲覧モードの1打のキー。 */
+const SINGLES = {
+  e: { action: 'mode:edit', label: '編集モード' },
+  '?': { action: 'help:open', label: 'ヘルプ' },
+};
+
+/** 二打鍵: リーダー → { 続きのキー → 動作 }。 */
+const PREFIXES = {
+  g: {
+    title: '移動',
+    keys: {
+      d: { action: 'goto:definition', label: '定義へ' },
+      r: { action: 'goto:references', label: '参照' },
+      c: { action: 'hier:incoming', label: '呼び出し元' },
+      o: { action: 'hier:outgoing', label: '呼び出し先' },
+      t: { action: 'hier:supertypes', label: '親型' },
+      s: { action: 'hier:subtypes', label: '子型' },
+    },
+  },
+  v: {
+    title: '表示',
+    keys: {
+      t: { action: 'view:theme', label: 'テーマ切替' },
+      k: { action: 'view:keyguide', label: 'キーガイド' },
+    },
+  },
+  y: {
+    title: 'コピー',
+    keys: {
+      p: { action: 'copy:path', label: 'パス' },
+      l: { action: 'copy:location', label: 'パス:行' },
+    },
+  },
+};
+
+/**
+ * KeyboardEvent 相当から、表の引き方にそろえたキー名を作る。
+ * 1文字のキーは Shift を含めず文字そのもの（'?' など）。修飾つきは 'Ctrl+Shift+f' のように小文字。
+ * @param {{key: string, ctrlKey?: boolean, metaKey?: boolean, altKey?: boolean, shiftKey?: boolean}} ev
+ */
+export function normalizeKey(ev) {
+  const mods = [];
+  if (ev.ctrlKey || ev.metaKey) mods.push('Ctrl');
+  if (ev.altKey) mods.push('Alt');
+  const isChar = typeof ev.key === 'string' && ev.key.length === 1;
+  if (ev.shiftKey && (mods.length > 0 || !isChar)) mods.push('Shift');
+  const key = isChar && mods.length > 0 ? ev.key.toLowerCase() : ev.key;
+  return mods.length > 0 ? `${mods.join('+')}+${key}` : key;
+}
+
+/**
+ * キーを解決する。
+ * @param {string} key normalizeKey の結果
+ * @param {{mode: 'read'|'edit', pending: string|null}} state
+ * @returns {{action?: string, pending: string|null, consumed: boolean}}
+ */
+export function resolveKey(key, { mode, pending }) {
+  const chord = CHORDS[key];
+  if (chord) {
+    const ok = !chord.modes || chord.modes.includes(mode);
+    return ok
+      ? { action: chord.action, pending: null, consumed: true }
+      : { pending, consumed: false };
+  }
+  if (mode !== 'read') return { pending: null, consumed: false };
+  if (pending) {
+    const next = PREFIXES[pending]?.keys[key];
+    // 二打鍵の途中で知らないキーを押したら、取り消して何もしない（そのキーは食べる）
+    return next
+      ? { action: next.action, pending: null, consumed: true }
+      : { pending: null, consumed: true };
+  }
+  if (PREFIXES[key]) return { pending: key, consumed: true };
+  const single = SINGLES[key];
+  return single
+    ? { action: single.action, pending: null, consumed: true }
+    : { pending: null, consumed: false };
+}
+
+/**
+ * キーガイドに出す項目。二打鍵の途中なら続きの一覧、そうでなければそのモードで効く主なキー。
+ * @param {{mode: 'read'|'edit', pending: string|null}} state
+ * @returns {{title: string|null, items: Array<{key: string, label: string}>}}
+ */
+export function keyGuide({ mode, pending }) {
+  if (pending && PREFIXES[pending]) {
+    const p = PREFIXES[pending];
+    const items = Object.entries(p.keys).map(([k, v]) => ({ key: k, label: v.label }));
+    return {
+      title: `${pending} ${p.title}…`,
+      items: [...items, { key: 'Esc', label: '取り消し' }],
+    };
+  }
+  if (mode === 'edit') {
+    return {
+      title: '編集モード',
+      items: [
+        { key: 'Ctrl+S', label: '保存' },
+        { key: 'Esc', label: '閲覧モードへ' },
+        { key: 'Ctrl+T', label: 'シンボル検索' },
+        { key: 'Alt+←', label: '戻る' },
+      ],
+    };
+  }
+  const g = PREFIXES.g.keys;
+  return {
+    title: null,
+    items: [
+      { key: 'g d', label: g.d.label },
+      { key: 'g r', label: g.r.label },
+      { key: 'g c', label: g.c.label },
+      { key: 'g t', label: g.t.label },
+      { key: 'Ctrl+T', label: 'シンボル検索' },
+      { key: 'Alt+←', label: '戻る' },
+      { key: 'e', label: '編集' },
+      { key: 'v', label: '表示…' },
+      { key: 'y', label: 'コピー…' },
+      { key: '?', label: 'ヘルプ' },
+    ],
+  };
+}
+
+/** ヘルプ画面の一覧（すべての割り当て）。 */
+export function helpSections() {
+  const chords = Object.entries(CHORDS).map(([k, v]) => ({ key: k, label: v.label }));
+  const singles = Object.entries(SINGLES).map(([k, v]) => ({ key: k, label: v.label }));
+  const prefixes = Object.entries(PREFIXES).map(([leader, p]) => ({
+    title: `${leader} … ${p.title}`,
+    items: Object.entries(p.keys).map(([k, v]) => ({ key: `${leader} ${k}`, label: v.label })),
+  }));
+  return [
+    { title: 'どこでも', items: chords },
+    { title: '閲覧モード', items: singles },
+    ...prefixes,
+  ];
+}

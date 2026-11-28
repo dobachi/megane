@@ -1,0 +1,162 @@
+import { describe, it, expect } from 'vitest';
+import {
+  resolveTheme,
+  nextTheme,
+  loadTheme,
+  storeTheme,
+  applyTheme,
+  THEME_KEY,
+} from '../core/theme.js';
+import { createHistory } from '../core/navhistory.js';
+import { buildTree, flattenTree, expandTo } from '../core/tree.js';
+import { graphToRows, precisionLabel, locationText } from '../core/hierarchy.js';
+
+function memoryStorage(initial = {}) {
+  const m = new Map(Object.entries(initial));
+  return { getItem: (k) => m.get(k) ?? null, setItem: (k, v) => m.set(k, v), m };
+}
+
+describe('theme', () => {
+  it('system は OS に従い、明示の指定はそれを使う', () => {
+    expect(resolveTheme('system', true)).toBe('dark');
+    expect(resolveTheme('system', false)).toBe('light');
+    expect(resolveTheme('light', true)).toBe('light');
+  });
+  it('切り替えは system → dark → light → system', () => {
+    expect(nextTheme('system')).toBe('dark');
+    expect(nextTheme('dark')).toBe('light');
+    expect(nextTheme('light')).toBe('system');
+    expect(nextTheme('bogus')).toBe('system');
+  });
+  it('保存と読み込み。不正値や例外は system に倒す', () => {
+    const s = memoryStorage();
+    storeTheme('dark', s);
+    expect(s.m.get(THEME_KEY)).toBe('dark');
+    expect(loadTheme(s)).toBe('dark');
+    expect(loadTheme(memoryStorage({ [THEME_KEY]: 'neon' }))).toBe('system');
+    const broken = {
+      getItem: () => {
+        throw new Error('x');
+      },
+      setItem: () => {
+        throw new Error('x');
+      },
+    };
+    expect(loadTheme(broken)).toBe('system');
+    expect(() => storeTheme('dark', broken)).not.toThrow();
+  });
+  it('system ではルートの属性を外す', () => {
+    const el = document.createElement('html');
+    applyTheme('dark', el);
+    expect(el.dataset.theme).toBe('dark');
+    applyTheme('system', el);
+    expect(el.dataset.theme).toBeUndefined();
+  });
+});
+
+describe('navhistory', () => {
+  const at = (line) => ({ path: 'a.py', line, col: 1 });
+  it('戻る・進む、新しい移動で進む側を捨てる', () => {
+    const h = createHistory();
+    h.push(at(1));
+    h.push(at(2));
+    h.push(at(3));
+    expect(h.back()).toEqual(at(2));
+    expect(h.back()).toEqual(at(1));
+    expect(h.back()).toBeNull();
+    expect(h.forward()).toEqual(at(2));
+    h.push(at(9));
+    expect(h.canForward()).toBe(false);
+    expect(h.back()).toEqual(at(2));
+  });
+  it('同じ位置の連続はまとめ、上限を超えたら古いものを捨てる', () => {
+    const h = createHistory(2);
+    h.push(at(1));
+    h.push(at(1));
+    expect(h.canBack()).toBe(false);
+    h.push(at(2));
+    h.push(at(3));
+    expect(h.back()).toEqual(at(2));
+    expect(h.back()).toBeNull();
+  });
+});
+
+describe('tree', () => {
+  const files = [
+    { path: 'src/b.py', lang: 'python' },
+    { path: 'README.md', lang: null },
+    { path: 'src/a/x.rs', lang: 'rust' },
+    { path: 'src/a.py', lang: 'python' },
+  ];
+  it('フォルダが先・名前順で、閉じたフォルダの中身は出さない', () => {
+    const rows = flattenTree(buildTree(files), new Set());
+    expect(rows.map((r) => r.name)).toEqual(['src', 'README.md']);
+    const open = flattenTree(buildTree(files), new Set(['src']));
+    expect(open.map((r) => `${r.depth}:${r.name}`)).toEqual([
+      '0:src',
+      '1:a',
+      '1:a.py',
+      '1:b.py',
+      '0:README.md',
+    ]);
+  });
+  it('expandTo はファイルまでのフォルダを開く', () => {
+    const e = expandTo(new Set(), 'src/a/x.rs');
+    expect([...e].sort()).toEqual(['src', 'src/a']);
+    const rows = flattenTree(buildTree(files), e);
+    expect(rows.find((r) => r.name === 'x.rs').depth).toBe(2);
+  });
+});
+
+describe('hierarchy', () => {
+  const node = (id, name, line) => ({
+    id,
+    name,
+    kind: 'function',
+    path: id.split('#')[0],
+    name_range: { start: { line, col: 1 } },
+  });
+  const graph = {
+    root: 'a.py#1:1',
+    nodes: [
+      node('a.py#1:1', 'target', 1),
+      node('b.py#3:1', 'caller', 3),
+      node('c.py#5:1', 'top', 5),
+      { id: 'unresolved:x', name: 'x', kind: 'unresolved' },
+    ],
+    edges: [
+      {
+        from: 'b.py#3:1',
+        to: 'a.py#1:1',
+        precision: 'syntactic',
+        confidence: 0.9,
+        reason: 'name_match',
+      },
+      { from: 'c.py#5:1', to: 'b.py#3:1', precision: 'semantic', confidence: 1 },
+      { from: 'a.py#1:1', to: 'a.py#1:1', precision: 'syntactic', confidence: 0.95 },
+    ],
+  };
+  it('incoming は辺の出発点を子にし、精度の印を付ける', () => {
+    const rows = graphToRows(graph, 'incoming');
+    expect(rows.map((r) => `${r.depth}:${r.name}:${r.badge}`)).toEqual([
+      '0:target:',
+      '1:caller:構文推定 90%',
+      '2:top:意味解析',
+      '1:target:構文推定 95%',
+    ]);
+    expect(rows[3].cycle).toBe(true);
+    expect(rows[1].location).toBe('b.py:3');
+  });
+  it('outgoing は辺の行き先を子にする', () => {
+    const rows = graphToRows(graph, 'outgoing');
+    expect(rows.map((r) => r.name)).toEqual(['target', 'target']);
+  });
+  it('根が無ければ空、unresolved は位置を持たない', () => {
+    expect(graphToRows({ root: null, nodes: [], edges: [] }, 'incoming')).toEqual([]);
+    expect(locationText({ id: 'unresolved:x', name: 'x' })).toBe('');
+    expect(precisionLabel(null)).toBe('');
+  });
+  it('行数の上限で打ち切る', () => {
+    expect(graphToRows(graph, 'incoming', 2)).toHaveLength(2);
+  });
+});
