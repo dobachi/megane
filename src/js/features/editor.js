@@ -17,12 +17,38 @@ import { megaHighlighter } from '../core/highlight.js';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
 // 言語の構文定義は、その言語のファイルを開いたときに読み込む（起動を軽くする。NFR-01）
+const legacy = (load) =>
+  Promise.all([import('@codemirror/language'), load()]).then(([l, mode]) =>
+    l.StreamLanguage.define(mode),
+  );
 const LOADERS = {
   python: () => import('@codemirror/lang-python').then((m) => m.python()),
   java: () => import('@codemirror/lang-java').then((m) => m.java()),
   c: () => import('@codemirror/lang-cpp').then((m) => m.cpp()),
   cpp: () => import('@codemirror/lang-cpp').then((m) => m.cpp()),
   rust: () => import('@codemirror/lang-rust').then((m) => m.rust()),
+  javascript: () => import('@codemirror/lang-javascript').then((m) => m.javascript()),
+  jsx: () => import('@codemirror/lang-javascript').then((m) => m.javascript({ jsx: true })),
+  typescript: () =>
+    import('@codemirror/lang-javascript').then((m) => m.javascript({ typescript: true })),
+  tsx: () =>
+    import('@codemirror/lang-javascript').then((m) =>
+      m.javascript({ typescript: true, jsx: true }),
+    ),
+  json: () => import('@codemirror/lang-json').then((m) => m.json()),
+  html: () => import('@codemirror/lang-html').then((m) => m.html()),
+  css: () => import('@codemirror/lang-css').then((m) => m.css()),
+  markdown: () => import('@codemirror/lang-markdown').then((m) => m.markdown()),
+  yaml: () => import('@codemirror/lang-yaml').then((m) => m.yaml()),
+  toml: () => legacy(() => import('@codemirror/legacy-modes/mode/toml').then((m) => m.toml)),
+  shell: () => legacy(() => import('@codemirror/legacy-modes/mode/shell').then((m) => m.shell)),
+  go: () => legacy(() => import('@codemirror/legacy-modes/mode/go').then((m) => m.go)),
+  sql: () => legacy(() => import('@codemirror/legacy-modes/mode/sql').then((m) => m.standardSQL)),
+  diff: () => legacy(() => import('@codemirror/legacy-modes/mode/diff').then((m) => m.diff)),
+  properties: () =>
+    legacy(() => import('@codemirror/legacy-modes/mode/properties').then((m) => m.properties)),
+  dockerfile: () =>
+    legacy(() => import('@codemirror/legacy-modes/mode/dockerfile').then((m) => m.dockerFile)),
 };
 const loaded = new Map();
 function loadLanguage(language) {

@@ -14,6 +14,7 @@ import { openSettings } from './features/settings.js';
 import { createPins } from './features/pins.js';
 import { openHandoff } from './features/handoff.js';
 import { pinRange } from './core/pinview.js';
+import { highlightLang } from './core/langs.js';
 import { move, feedCount, MOTIONS } from './core/motions.js';
 import { loadCursor, storeCursor, cursorLabel } from './core/prefs.js';
 
@@ -96,7 +97,18 @@ function renderTree() {
 }
 
 function tagOf(lang) {
-  return { python: 'py', java: 'jv', c: 'c', cpp: 'c++', rust: 'rs' }[lang] ?? '';
+  return (
+    {
+      python: 'py',
+      java: 'jv',
+      c: 'c',
+      cpp: 'c++',
+      rust: 'rs',
+      javascript: 'js',
+      typescript: 'ts',
+      tsx: 'tsx',
+    }[lang] ?? ''
+  );
 }
 
 async function renderOutline() {
@@ -142,7 +154,7 @@ async function openLocation(loc, { record = true } = {}) {
       status(`開けない: ${err?.message ?? err}`, true);
       return;
     }
-    editor.open(opened.text, opened.lang);
+    editor.open(opened.text, highlightLang(loc.path) ?? opened.lang);
     state.path = loc.path;
     $('file-name').textContent = loc.path;
     state.expanded = expandTo(state.expanded, loc.path);
