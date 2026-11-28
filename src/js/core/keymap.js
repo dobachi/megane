@@ -146,6 +146,7 @@ export function keyGuide({ mode, pending }) {
       { key: 'Ctrl+T', label: 'シンボル検索' },
       { key: 'Alt+←', label: '戻る' },
       { key: 'e', label: '編集' },
+      { key: 'a', label: SINGLES.a.label },
       { key: 'v', label: '表示…' },
       { key: 'y', label: 'コピー…' },
       { key: '?', label: 'ヘルプ' },
