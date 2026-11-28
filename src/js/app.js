@@ -1,38 +1,549 @@
 // app.js — 画面の組み立て。ロジックは core/ の純粋なモジュールに置き、ここは配線だけにする。
+// 画面に描く文字はすべて el()（textContent）を通す（NFR-16）。
 
 import { callTool } from './core/tools.js';
-import { fileItem } from './core/dom.js';
+import { el } from './core/dom.js';
+import { normalizeKey, resolveKey, keyGuide, helpSections } from './core/keymap.js';
+import { loadTheme, storeTheme, nextTheme, applyTheme, themeLabel } from './core/theme.js';
+import { createHistory } from './core/navhistory.js';
+import { buildTree, flattenTree, expandTo } from './core/tree.js';
+import { graphToRows } from './core/hierarchy.js';
+import { createEditor } from './features/editor.js';
 
-function tauriInvoke() {
-  const invoke = window.__TAURI__?.core?.invoke;
-  if (typeof invoke !== 'function') return null;
-  return invoke;
+const $ = (id) => document.getElementById(id);
+const KEYGUIDE_KEY = 'megane.keyguide';
+
+const state = {
+  invoke: null,
+  files: [],
+  tree: null,
+  expanded: new Set(),
+  path: null,
+  mode: 'read',
+  pending: null,
+  theme: 'system',
+  keyguide: true,
+  history: createHistory(),
+  panel: { kind: 'hierarchy', direction: 'incoming' },
+  discardArmed: null,
+};
+let editor = null;
+
+function status(text, isError = false) {
+  const s = $('status');
+  s.replaceChildren(el(document, 'span', {}, [text]));
+  s.classList.toggle('error', isError);
 }
 
-function setStatus(text, isError = false) {
-  const status = document.getElementById('status');
-  status.textContent = text;
-  status.classList.toggle('error', isError);
+async function tool(name, input) {
+  const res = await callTool(state.invoke, name, input);
+  if (!res.ok) status(`${name}: ${res.error.code} — ${res.error.message}`, true);
+  return res;
 }
+
+// ---- ファイルツリーとアウトライン ----
+
+function renderTree() {
+  const rows = flattenTree(state.tree, state.expanded);
+  const list = $('files');
+  list.replaceChildren(
+    ...rows.map((r) => {
+      const li = el(document, 'li', { class: r.path === state.path ? 'sel' : '' }, [
+        el(document, 'span', { class: 'tag' }, [
+          r.kind === 'dir' ? (r.expanded ? '▾' : '▸') : tagOf(r.lang),
+        ]),
+        r.name,
+      ]);
+      li.style.paddingLeft = `${8 + r.depth * 14}px`;
+      li.addEventListener('click', () => {
+        if (r.kind === 'dir') {
+          if (state.expanded.has(r.path)) state.expanded.delete(r.path);
+          else state.expanded.add(r.path);
+          renderTree();
+        } else {
+          openLocation({ path: r.path, line: 1, col: 1 });
+        }
+      });
+      return li;
+    }),
+  );
+}
+
+function tagOf(lang) {
+  return { python: 'py', java: 'jv', c: 'c', cpp: 'c++', rust: 'rs' }[lang] ?? '';
+}
+
+async function renderOutline() {
+  const list = $('outline');
+  list.replaceChildren();
+  if (!state.path) return;
+  const res = await callTool(state.invoke, 'get_outline', { path: state.path });
+  if (!res.ok) return; // 対象外の言語ならアウトラインは出さない
+  list.replaceChildren(
+    ...res.value.items.map((s) => {
+      const li = el(document, 'li', {}, [
+        el(document, 'span', { class: 'kind' }, [s.kind]),
+        s.name,
+      ]);
+      li.style.paddingLeft = `${8 + s.depth * 14}px`;
+      li.addEventListener('click', () =>
+        openLocation({
+          path: state.path,
+          line: s.name_range.start.line,
+          col: s.name_range.start.col,
+        }),
+      );
+      return li;
+    }),
+  );
+}
+
+// ---- ファイルを開く・移動 ----
+
+async function openLocation(loc, { record = true } = {}) {
+  if (loc.path !== state.path) {
+    // 未保存の変更があるときは、1回目は止めて知らせ、同じ移動をもう一度したら破棄して進む
+    if (editor.isDirty() && state.discardArmed !== loc.path) {
+      state.discardArmed = loc.path;
+      status(`${state.path} の変更を保存していない。もう一度開くと変更を破棄する`, true);
+      return;
+    }
+    state.discardArmed = null;
+    let opened;
+    try {
+      opened = await state.invoke('open_file', { path: loc.path });
+    } catch (err) {
+      status(`開けない: ${err?.message ?? err}`, true);
+      return;
+    }
+    editor.open(opened.text, opened.lang);
+    state.path = loc.path;
+    $('file-name').textContent = loc.path;
+    state.expanded = expandTo(state.expanded, loc.path);
+    renderTree();
+    renderOutline();
+  }
+  editor.goto(loc.line ?? 1, loc.col ?? 1);
+  if (record) state.history.push({ path: loc.path, line: loc.line ?? 1, col: loc.col ?? 1 });
+}
+
+function here() {
+  if (!state.path) return null;
+  return { path: state.path, ...editor.cursor() };
+}
+
+// ---- 右パネル（階層・参照・定義の候補） ----
+
+const DIR_LABEL = {
+  incoming: '呼び出し元',
+  outgoing: '呼び出し先',
+  supertypes: '親型',
+  subtypes: '子型',
+};
+
+function setDirButtons(direction) {
+  for (const b of document.querySelectorAll('.dir-buttons button')) {
+    b.classList.toggle('on', b.dataset.dir === direction);
+  }
+}
+
+function panelRows(rows, note) {
+  $('panel-list').replaceChildren(...rows);
+  $('panel-note').textContent = note ?? '';
+}
+
+/** パスを末尾2階層に縮める（右パネルは狭いので）。全体はツールチップに出す。 */
+function shortLoc(loc) {
+  const parts = loc.split('/');
+  return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : loc;
+}
+
+function rowItem({ name, loc, badge, sem, ctx, depth = 0, onClick }) {
+  const children = [el(document, 'span', { class: 'name' }, [name])];
+  if (loc) children.push(el(document, 'span', { class: 'loc' }, [shortLoc(loc)]));
+  if (ctx) children.push(el(document, 'span', { class: 'ctx' }, [ctx]));
+  if (badge) children.push(el(document, 'span', { class: sem ? 'badge sem' : 'badge' }, [badge]));
+  const li = el(document, 'li', {}, children);
+  li.style.paddingLeft = `${8 + depth * 16}px`;
+  if (loc) li.title = loc;
+  if (onClick) li.addEventListener('click', onClick);
+  return li;
+}
+
+async function showHierarchy(direction) {
+  const at = here();
+  if (!at) return status('先にファイルを開く', true);
+  const call =
+    direction === 'incoming' || direction === 'outgoing' ? 'call_hierarchy' : 'type_hierarchy';
+  // 呼び出し先は、プロジェクトに定義が無い呼び出し（標準ライブラリなど、確信度 0.3）を既定で省く
+  const minConfidence = direction === 'outgoing' ? 0.35 : 0;
+  const res = await tool(call, { ...at, direction, depth: 3, min_confidence: minConfidence });
+  if (!res.ok) return;
+  state.panel = { kind: 'hierarchy', direction };
+  setDirButtons(direction);
+  $('panel-title').textContent = DIR_LABEL[direction];
+  const g = res.value;
+  if (!g.root) {
+    $('panel-sub').textContent = '候補から選ぶ';
+    return panelRows(
+      (g.candidates ?? []).map((c) =>
+        rowItem({
+          name: c.name,
+          loc: `${c.path}:${c.name_range.start.line}`,
+          onClick: () =>
+            openLocation({
+              path: c.path,
+              line: c.name_range.start.line,
+              col: c.name_range.start.col,
+            }),
+        }),
+      ),
+      g.candidates?.length
+        ? '名前が同じ定義が複数ある。起点を選んでから、もう一度開く'
+        : 'カーソル位置に関数・型が見つからない',
+    );
+  }
+  const rows = graphToRows(g, direction);
+  $('panel-sub').textContent = rows[0]?.name ?? '';
+  panelRows(
+    rows.map((r) =>
+      rowItem({
+        name: r.cycle ? `${r.name}（循環）` : r.name,
+        loc: r.location,
+        badge: r.badge,
+        sem: r.badge === '意味解析',
+        depth: r.depth,
+        onClick: r.path ? () => openLocation({ path: r.path, line: r.line, col: r.col }) : null,
+      }),
+    ),
+    `${rows.length} 件 · 構文推定は名前の一致によるもので、確信度は目安。${
+      minConfidence > 0 ? ' 定義がプロジェクトに無い呼び出しは省いた。' : ''
+    }${g.omitted ? ` 上限で省略 ${g.omitted} 件。` : ''}`,
+  );
+}
+
+async function showReferences() {
+  const at = here();
+  if (!at) return;
+  const res = await tool('find_references', at);
+  if (!res.ok) return;
+  state.panel = { kind: 'references' };
+  setDirButtons(null);
+  $('panel-title').textContent = '参照';
+  $('panel-sub').textContent = res.value.name ?? '';
+  panelRows(
+    res.value.items.map((r) =>
+      rowItem({
+        name: `${r.path}:${r.range.start.line}`,
+        ctx: r.context,
+        onClick: () =>
+          openLocation({ path: r.path, line: r.range.start.line, col: r.range.start.col }),
+      }),
+    ),
+    `${res.value.total} 件 · 構文推定（名前の一致）`,
+  );
+}
+
+async function gotoDefinition() {
+  const at = here();
+  if (!at) return;
+  const res = await tool('goto_definition', at);
+  if (!res.ok) return;
+  const items = res.value.items;
+  if (items.length === 0) return status('定義が見つからない');
+  if (items.length === 1) {
+    const d = items[0];
+    return openLocation({
+      path: d.path,
+      line: d.name_range.start.line,
+      col: d.name_range.start.col,
+    });
+  }
+  state.panel = { kind: 'definitions' };
+  setDirButtons(null);
+  $('panel-title').textContent = '定義の候補';
+  $('panel-sub').textContent = items[0].name;
+  panelRows(
+    items.map((d) =>
+      rowItem({
+        name: d.name,
+        loc: `${d.path}:${d.name_range.start.line}`,
+        badge: `構文推定 ${Math.round(d.confidence * 100)}%`,
+        onClick: () =>
+          openLocation({
+            path: d.path,
+            line: d.name_range.start.line,
+            col: d.name_range.start.col,
+          }),
+      }),
+    ),
+    '同じ名前の定義が複数ある（構文推定）',
+  );
+}
+
+// ---- 検索・ヘルプの重ね表示 ----
+
+let overlayOnInput = null;
+let overlayItems = [];
+let overlayIndex = 0;
+
+function openOverlay(title, onInput, initialItems = []) {
+  $('overlay-title').textContent = title;
+  const input = $('overlay-input');
+  input.hidden = !onInput;
+  input.value = '';
+  overlayOnInput = onInput;
+  setOverlayItems(initialItems);
+  $('overlay').hidden = false;
+  if (onInput) input.focus();
+}
+
+function closeOverlay() {
+  $('overlay').hidden = true;
+  overlayOnInput = null;
+  editor.focus();
+}
+
+function setOverlayItems(items) {
+  overlayItems = items;
+  overlayIndex = 0;
+  $('overlay-list').replaceChildren(
+    ...items.map((it, i) => {
+      const li = el(
+        document,
+        'li',
+        { class: [it.section ? 'help-section' : '', i === 0 ? 'sel' : ''].join(' ') },
+        it.parts,
+      );
+      if (it.onPick) li.addEventListener('click', () => (closeOverlay(), it.onPick()));
+      return li;
+    }),
+  );
+}
+
+let searchTimer = null;
+function symbolSearch() {
+  openOverlay('シンボルを検索', (q) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(async () => {
+      if (!q.trim()) return setOverlayItems([]);
+      const res = await callTool(state.invoke, 'search_symbols', { query: q, limit: 50 });
+      if (!res.ok) return;
+      setOverlayItems(
+        res.value.items.map((s) => ({
+          parts: [
+            el(document, 'span', { class: 'kind' }, [s.kind]),
+            el(document, 'span', { class: 'name' }, [
+              s.container ? `${s.container}.${s.name}` : s.name,
+            ]),
+            el(document, 'span', { class: 'loc' }, [` ${s.path}:${s.name_range.start.line}`]),
+          ],
+          onPick: () =>
+            openLocation({
+              path: s.path,
+              line: s.name_range.start.line,
+              col: s.name_range.start.col,
+            }),
+        })),
+      );
+    }, 120);
+  });
+}
+
+function textSearch() {
+  openOverlay('テキスト検索（正規表現）', (q) => {
+    clearTimeout(searchTimer);
+    searchTimer = setTimeout(async () => {
+      if (q.length < 2) return setOverlayItems([]);
+      const res = await callTool(state.invoke, 'search_text', { pattern: q, limit: 200 });
+      if (!res.ok) return setOverlayItems([{ parts: [res.error.message] }]);
+      setOverlayItems(
+        res.value.items.map((m) => ({
+          parts: [
+            el(document, 'span', { class: 'loc' }, [`${m.path}:${m.line} `]),
+            el(document, 'span', { class: 'ctx' }, [m.text.trim()]),
+          ],
+          onPick: () => openLocation({ path: m.path, line: m.line, col: m.col }),
+        })),
+      );
+    }, 200);
+  });
+}
+
+function showHelp() {
+  const items = helpSections().flatMap((s) => [
+    { section: true, parts: [s.title] },
+    ...s.items.map((i) => ({ parts: [el(document, 'kbd', {}, [i.key]), i.label] })),
+  ]);
+  openOverlay('キーの一覧', null, items);
+}
+
+// ---- キーガイド・モード・テーマ ----
+
+function renderKeyGuide() {
+  const bar = $('keyguide');
+  const g = keyGuide({ mode: state.mode, pending: state.pending });
+  // ガイドをオフにしていても、二打鍵の途中の続きは出す（Tana と同じ）
+  bar.hidden = !state.keyguide && !state.pending;
+  const parts = [];
+  if (g.title) parts.push(el(document, 'span', { class: 'lead' }, [g.title]));
+  for (const i of g.items)
+    parts.push(el(document, 'span', {}, [el(document, 'kbd', {}, [i.key]), i.label]));
+  bar.replaceChildren(...parts);
+}
+
+function setMode(mode) {
+  state.mode = mode;
+  editor.setReadOnly(mode !== 'edit');
+  const m = $('mode');
+  m.textContent = mode === 'edit' ? '編集' : '閲覧';
+  m.classList.toggle('edit', mode === 'edit');
+  renderKeyGuide();
+}
+
+function setTheme(mode) {
+  state.theme = mode;
+  applyTheme(mode, document.documentElement);
+  storeTheme(mode, localStorage);
+}
+
+async function copy(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    status(`コピーした: ${text}`);
+  } catch {
+    status('クリップボードに書けない', true);
+  }
+}
+
+const ACTIONS = {
+  'symbol:search': symbolSearch,
+  'text:search': textSearch,
+  'nav:back': () => {
+    const loc = state.history.back();
+    if (loc) openLocation(loc, { record: false });
+  },
+  'nav:forward': () => {
+    const loc = state.history.forward();
+    if (loc) openLocation(loc, { record: false });
+  },
+  'file:save': () => status('保存は次の区切り（4c）で入る'),
+  'mode:edit': () => state.path && setMode('edit'),
+  'mode:read': () => setMode('read'),
+  'help:open': showHelp,
+  'goto:definition': gotoDefinition,
+  'goto:references': showReferences,
+  'hier:incoming': () => showHierarchy('incoming'),
+  'hier:outgoing': () => showHierarchy('outgoing'),
+  'hier:supertypes': () => showHierarchy('supertypes'),
+  'hier:subtypes': () => showHierarchy('subtypes'),
+  'view:theme': () => {
+    setTheme(nextTheme(state.theme));
+    status(`テーマ: ${themeLabel(state.theme)}`);
+  },
+  'view:keyguide': () => {
+    state.keyguide = !state.keyguide;
+    try {
+      localStorage.setItem(KEYGUIDE_KEY, state.keyguide ? 'on' : 'off');
+    } catch {
+      // 保存できなくても切り替えは効かせる
+    }
+  },
+  'copy:path': () => state.path && copy(state.path),
+  'copy:location': () => {
+    const at = here();
+    if (at) copy(`${at.path}:${at.line}`);
+  },
+};
+
+function onKeyDown(ev) {
+  if (!$('overlay').hidden) {
+    if (ev.key === 'Escape') return closeOverlay();
+    if (ev.key === 'ArrowDown' || ev.key === 'ArrowUp') {
+      ev.preventDefault();
+      const lis = [...$('overlay-list').children];
+      if (!lis.length) return;
+      lis[overlayIndex]?.classList.remove('sel');
+      overlayIndex = (overlayIndex + (ev.key === 'ArrowDown' ? 1 : lis.length - 1)) % lis.length;
+      lis[overlayIndex].classList.add('sel');
+      lis[overlayIndex].scrollIntoView({ block: 'nearest' });
+      return;
+    }
+    if (ev.key === 'Enter') {
+      ev.preventDefault();
+      const it = overlayItems[overlayIndex];
+      if (it?.onPick) {
+        closeOverlay();
+        it.onPick();
+      }
+    }
+    return;
+  }
+  const key = normalizeKey(ev);
+  if (state.pending && key === 'Escape') {
+    state.pending = null;
+    ev.preventDefault();
+    return renderKeyGuide();
+  }
+  const r = resolveKey(key, { mode: state.mode, pending: state.pending });
+  if (!r.consumed) return;
+  ev.preventDefault();
+  ev.stopPropagation();
+  state.pending = r.pending;
+  renderKeyGuide();
+  if (r.action) ACTIONS[r.action]?.();
+}
+
+// ---- 起動 ----
 
 async function start() {
-  const invoke = tauriInvoke();
-  if (!invoke) {
-    setStatus('Tauri の外で開かれているため、道具を呼べない', true);
-    return;
-  }
-  const root = await invoke('project_root').catch(() => null);
-  document.getElementById('project').textContent = root ?? '（プロジェクト未選択）';
+  const invoke = window.__TAURI__?.core?.invoke;
+  if (typeof invoke !== 'function')
+    return status('Tauri の外で開かれているため、道具を呼べない', true);
+  state.invoke = invoke;
 
-  const res = await callTool(invoke, 'list_files', { limit: 500 });
-  if (!res.ok) {
-    setStatus(`list_files: ${res.error.code} — ${res.error.message}`, true);
-    return;
+  state.theme = loadTheme(localStorage);
+  applyTheme(state.theme, document.documentElement);
+  try {
+    state.keyguide = localStorage.getItem(KEYGUIDE_KEY) !== 'off';
+  } catch {
+    state.keyguide = true;
   }
-  const list = document.getElementById('files');
-  list.replaceChildren(...res.value.items.map((item) => fileItem(document, item)));
-  const more = res.value.next_cursor ? '（続きあり）' : '';
-  setStatus(`${res.value.total} ファイル${more}`);
+
+  editor = createEditor($('editor'), {
+    onCursor: (c, dirty) => {
+      $('mode').textContent =
+        `${state.mode === 'edit' ? '編集' : '閲覧'}${dirty ? ' ・未保存' : ''}`;
+      status(state.path ? `${state.path}  行 ${c.line}, 列 ${c.col}` : '');
+    },
+  });
+
+  window.addEventListener('keydown', onKeyDown, true);
+  $('overlay-input').addEventListener('input', (e) => overlayOnInput?.(e.target.value));
+  $('overlay').addEventListener('click', (e) => e.target === $('overlay') && closeOverlay());
+  $('search-open').addEventListener('click', symbolSearch);
+  $('theme-toggle').addEventListener('click', ACTIONS['view:theme']);
+  for (const b of document.querySelectorAll('.dir-buttons button')) {
+    b.addEventListener('click', () => showHierarchy(b.dataset.dir));
+  }
+
+  const root = await invoke('project_root').catch(() => null);
+  $('project').textContent = root ?? '（プロジェクト未選択）';
+  const res = await tool('list_files', { limit: 5000 });
+  if (res.ok) {
+    state.files = res.value.items;
+    state.tree = buildTree(state.files);
+    renderTree();
+    status(`${res.value.total} ファイル${res.value.next_cursor ? '（5000 件まで表示）' : ''}`);
+  }
+  setMode('read');
+  // 実機確認用の起動時の状態（MEGANE_OPEN / MEGANE_PANEL）
+  const hint = await invoke('startup_hint').catch(() => null);
+  if (hint?.open) {
+    const [path, line] = hint.open.split(':');
+    await openLocation({ path, line: Number(line) || 1, col: 1 });
+    if (hint.panel) await showHierarchy(hint.panel);
+  }
   // 起動時間の計測（H-08）。計測時以外は Rust 側で何もしない
   invoke('mark_ready').catch(() => {});
 }

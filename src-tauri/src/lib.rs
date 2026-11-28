@@ -15,6 +15,8 @@ struct AppState {
     /// 起動時間の計測（H-08）。MEGANE_MEASURE が付いているときだけ使う
     started: Instant,
     measure: bool,
+    /// このセッションでエディタに開いたファイル。保存はここに載ったものだけ許す
+    opened: Mutex<std::collections::BTreeSet<String>>,
 }
 
 /// 開くプロジェクトのルートを決める純粋関数。
@@ -49,6 +51,36 @@ fn call_tool(state: State<'_, AppState>, name: String, input: Value) -> Result<V
     state.registry.call(ctx, &name, &input)
 }
 
+/// エディタで開くために、ファイルの全文と言語を返す（FR-02）。
+#[tauri::command]
+fn open_file(state: State<'_, AppState>, path: String) -> Result<Value, ToolError> {
+    let guard = state
+        .ctx
+        .lock()
+        .map_err(|_| ToolError::new("internal", "状態の取得に失敗した"))?;
+    let ctx = guard
+        .as_ref()
+        .ok_or_else(|| ToolError::new("no_project", "プロジェクトが開かれていない"))?;
+    let (_, text) = megane_core::files::read_text(ctx, &path)?;
+    if let Ok(mut opened) = state.opened.lock() {
+        opened.insert(path.clone());
+    }
+    Ok(serde_json::json!({
+        "path": path,
+        "lang": megane_core::lang::detect(Path::new(&path)),
+        "text": text,
+    }))
+}
+
+/// 実機確認用: 起動時に開く位置と右パネル（MEGANE_OPEN=path:行、MEGANE_PANEL=incoming など）。
+#[tauri::command]
+fn startup_hint() -> Value {
+    serde_json::json!({
+        "open": std::env::var("MEGANE_OPEN").ok(),
+        "panel": std::env::var("MEGANE_PANEL").ok(),
+    })
+}
+
 /// 画面が最初の一覧を描き終えたことを受け取る。計測時だけ経過時間を標準エラーに出す（H-08, NFR-01）。
 #[tauri::command]
 fn mark_ready(state: State<'_, AppState>) {
@@ -69,6 +101,7 @@ pub fn run() {
         ctx: Mutex::new(root.map(Context::new)),
         started,
         measure: std::env::var_os("MEGANE_MEASURE").is_some(),
+        opened: Mutex::new(Default::default()),
     };
 
     tauri::Builder::default()
@@ -77,6 +110,8 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             project_root,
             call_tool,
+            open_file,
+            startup_hint,
             mark_ready
         ])
         .run(tauri::generate_context!())

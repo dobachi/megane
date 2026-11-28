@@ -9,18 +9,58 @@
   </head>
   <body>
     <header class="bar">
-      <span class="brand">Megane</span>
+      <span class="brand" aria-label="Megane">Megane</span>
       <span id="project" class="muted"></span>
+      <nav class="views" aria-label="画面">
+        <button type="button" class="view on">読解</button>
+        <button type="button" class="view" disabled title="M-4 で入る">グラフ</button>
+        <button type="button" class="view" disabled title="M-7 で入る">レビュー</button>
+      </nav>
+      <button type="button" id="search-open" class="search-open">シンボルを検索（Ctrl+T）</button>
+      <button type="button" id="theme-toggle" class="icon-btn" aria-label="テーマを切り替え">
+        ◐
+      </button>
+      <span id="trust" class="trust" title="M-3 で言語サーバが入るまでは構文解析だけで動く"
+        >構文解析のみ</span
+      >
     </header>
-    <main class="main">
+    <div class="main">
       <aside class="side">
         <div class="label">ファイル</div>
-        <ul id="files" class="files"></ul>
+        <ul id="files" class="tree" role="tree"></ul>
+        <ul id="outline" class="outline" aria-label="アウトライン"></ul>
       </aside>
-      <section id="content" class="content">
-        <p class="muted">M-0 の雛形。左の一覧は道具層（list_files）から取得している。</p>
+      <section class="center">
+        <div class="filebar">
+          <span id="file-name" class="file-name">ファイルを選んでください</span>
+          <span id="mode" class="mode">閲覧</span>
+        </div>
+        <div id="editor" class="editor"></div>
       </section>
-    </main>
+      <section class="right">
+        <div class="panel-head">
+          <span id="panel-title" class="panel-title">呼び出し階層</span>
+          <span id="panel-sub" class="muted"></span>
+        </div>
+        <div class="dir-buttons">
+          <button type="button" data-dir="incoming">呼び出し元</button>
+          <button type="button" data-dir="outgoing">呼び出し先</button>
+          <button type="button" data-dir="supertypes">親型</button>
+          <button type="button" data-dir="subtypes">子型</button>
+        </div>
+        <ul id="panel-list" class="panel-list"></ul>
+        <div id="panel-note" class="panel-note muted"></div>
+      </section>
+    </div>
+    <div id="keyguide" class="keyguide" aria-label="キーガイド"></div>
     <footer id="status" class="status"></footer>
+
+    <div id="overlay" class="overlay" hidden>
+      <div class="dialog" role="dialog" aria-labelledby="overlay-title">
+        <div id="overlay-title" class="dialog-title"></div>
+        <input id="overlay-input" class="dialog-input" autocomplete="off" spellcheck="false" />
+        <ul id="overlay-list" class="dialog-list"></ul>
+      </div>
+    </div>
   </body>
 </html>
