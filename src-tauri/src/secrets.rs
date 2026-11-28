@@ -75,11 +75,10 @@ pub fn write_private(file: &std::path::Path, text: &str) -> std::io::Result<()> 
     Ok(())
 }
 
-#[cfg(test)]
+#[cfg(all(test, unix))]
 mod tests {
     use super::*;
 
-    #[cfg(unix)]
     #[test]
     fn private_file_is_owner_only() {
         use std::os::unix::fs::PermissionsExt;
