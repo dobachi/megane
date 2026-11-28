@@ -5,6 +5,8 @@ AI と一緒にコードを読むための軽量ワークベンチ（設計段�
 - コンセプトと要求: [docs/CONCEPT.md](docs/CONCEPT.md)
 - 設計: [docs/DESIGN.md](docs/DESIGN.md)
 - 洗練ループ（ゴールと進め方）: [docs/LOOP.md](docs/LOOP.md)
+- 現在地: [docs/STATUS.md](docs/STATUS.md)
+- 画面イメージ: https://claude.ai/artifact/BWxEQwnFz46oiDmH4t1WqW
 
 ```bash
 tools/docgate/gate.sh docs <前の版のdocs>   # ループ中のゲート
