@@ -29,6 +29,22 @@ const state = {
 };
 let editor = null;
 
+async function refreshProject() {
+  const info = await state.invoke('project_info').catch(() => null);
+  const git = info?.git;
+  const head = git
+    ? ` · ${git.branch ?? '(detached)'}@${(git.commit ?? 'コミットなし').slice(0, 7)}`
+    : '';
+  $('project').textContent = info?.root ? `${info.root}${head}` : '（プロジェクト未選択）';
+  state.trusted = Boolean(info?.trusted);
+  const badge = $('trust');
+  badge.textContent = state.trusted ? '信頼済み' : '未信頼 · 構文解析のみ';
+  badge.classList.toggle('ok', state.trusted);
+  badge.title = state.trusted
+    ? '言語サーバによる意味解析は M-3 から使える。いまは構文解析で動いている'
+    : 'クリックすると、このプロジェクトを信頼する（確認のダイアログが出る）';
+}
+
 function status(text, isError = false) {
   const s = $('status');
   s.replaceChildren(el(document, 'span', {}, [text]));
@@ -538,8 +554,15 @@ async function start() {
     b.addEventListener('click', () => showHierarchy(b.dataset.dir));
   }
 
-  const root = await invoke('project_root').catch(() => null);
-  $('project').textContent = root ?? '（プロジェクト未選択）';
+  await refreshProject();
+  $('trust').addEventListener('click', async () => {
+    if (state.trusted) return;
+    const granted = await state.invoke('grant_trust').catch(() => false);
+    if (granted) {
+      await refreshProject();
+      status('信頼した。言語サーバによる意味解析は M-3 から使える');
+    }
+  });
   const res = await tool('list_files', { limit: 5000 });
   if (res.ok) {
     state.files = res.value.items;

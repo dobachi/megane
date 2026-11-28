@@ -173,11 +173,17 @@ li:focus-visible {
   height: 30px;
 }
 .trust {
+  border: 0;
   font-size: 12px;
   padding: 3px 10px;
   border-radius: 12px;
   background: var(--synbg);
   color: var(--syn);
+}
+
+.trust.ok {
+  background: var(--okbg);
+  color: var(--ok);
 }
 
 .main {

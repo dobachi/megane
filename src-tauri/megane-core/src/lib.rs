@@ -4,6 +4,7 @@
 //! （DESIGN §1.1, NFR-09）。M-0 では道具層の骨格・パスの検査・`list_files`・状態ストアの骨格を持つ。
 
 pub mod files;
+pub mod git;
 pub mod lang;
 pub mod paths;
 pub mod relations;
@@ -12,5 +13,6 @@ pub mod symbols;
 pub mod syntax;
 pub mod text;
 pub mod tools;
+pub mod trust;
 
 pub use tools::{default_registry, Context, Group, Registry, ToolError};

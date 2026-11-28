@@ -1,11 +1,12 @@
 //! Megane の GUI（Tauri）。解析の処理は megane-core にあり、ここは道具層への入口と画面との橋渡しだけを持つ。
 
+use megane_core::trust::TrustStore;
 use megane_core::{default_registry, Context, Registry, ToolError};
 use serde_json::Value;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
-use tauri::State;
+use tauri::{Manager, State};
 
 pub mod privileged;
 
@@ -19,6 +20,8 @@ struct AppState {
     opened: Mutex<std::collections::BTreeSet<String>>,
     /// 保存を一度承認したファイル（このセッションの間だけ）
     approved: Mutex<std::collections::BTreeSet<String>>,
+    /// 信頼の保存先（アプリのデータ領域。D-27）。起動時に setup で開く
+    trust: Mutex<Option<TrustStore>>,
 }
 
 /// 保存の可否（純粋な判定。D-26）。
@@ -56,6 +59,66 @@ pub fn pick_root(arg: Option<&str>, env: Option<&str>, cwd: Option<&Path>) -> Op
         cwd.map(Path::to_path_buf),
     ];
     candidates.into_iter().flatten().find(|p| p.is_dir())
+}
+
+/// プロジェクトの情報（ルート・git の HEAD・信頼）。画面のヘッダーに出す。
+#[tauri::command]
+fn project_info(state: State<'_, AppState>) -> Value {
+    let root = state
+        .ctx
+        .lock()
+        .ok()
+        .and_then(|c| c.as_ref().map(|c| c.root.clone()));
+    let Some(root) = root else {
+        return serde_json::json!({ "root": null });
+    };
+    let trusted = state
+        .trust
+        .lock()
+        .ok()
+        .and_then(|t| t.as_ref().map(|t| t.is_trusted(&root)))
+        .unwrap_or(false);
+    serde_json::json!({
+        "root": root.display().to_string(),
+        "git": megane_core::git::read_head(&root),
+        "trusted": trusted,
+    })
+}
+
+/// プロジェクトに信頼を与える。ネイティブのダイアログで確認し、アプリのデータ領域に保存する（NFR-14, D-27）。
+#[tauri::command]
+fn grant_trust<R: tauri::Runtime>(
+    app: tauri::AppHandle<R>,
+    state: State<'_, AppState>,
+) -> Result<bool, ToolError> {
+    let root = state
+        .ctx
+        .lock()
+        .ok()
+        .and_then(|c| c.as_ref().map(|c| c.root.clone()))
+        .ok_or_else(|| ToolError::new("no_project", "プロジェクトが開かれていない"))?;
+    let name = root
+        .file_name()
+        .map(|n| n.to_string_lossy().into_owned())
+        .unwrap_or_default();
+    if !privileged::confirm(&app, privileged::Privileged::GrantTrust, &name) {
+        return Ok(false);
+    }
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let mut guard = state
+        .trust
+        .lock()
+        .map_err(|_| ToolError::new("internal", "状態の取得に失敗した"))?;
+    let store = guard
+        .as_mut()
+        .ok_or_else(|| ToolError::new("internal", "信頼の保存先が無い"))?;
+    store
+        .grant(&root, now)
+        .map_err(|e| ToolError::new("io_error", e.to_string()))?;
+    Ok(true)
 }
 
 /// 開いているプロジェクトのルート（表示用）。
@@ -176,13 +239,24 @@ pub fn run() {
         measure: std::env::var_os("MEGANE_MEASURE").is_some(),
         opened: Mutex::new(Default::default()),
         approved: Mutex::new(Default::default()),
+        trust: Mutex::new(None),
     };
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
+        .setup(|app| {
+            let dir = app.path().app_data_dir()?;
+            let store = TrustStore::open(dir.join("trust.json"));
+            if let Ok(mut t) = app.state::<AppState>().trust.lock() {
+                *t = Some(store);
+            }
+            Ok(())
+        })
         .invoke_handler(tauri::generate_handler![
             project_root,
+            project_info,
+            grant_trust,
             call_tool,
             open_file,
             save_file,

@@ -16,12 +16,24 @@ import { syntaxHighlighting, bracketMatching, indentOnInput } from '@codemirror/
 import { classHighlighter } from '@lezer/highlight';
 import { defaultKeymap, history, historyKeymap } from '@codemirror/commands';
 import { searchKeymap, highlightSelectionMatches } from '@codemirror/search';
-import { python } from '@codemirror/lang-python';
-import { java } from '@codemirror/lang-java';
-import { cpp } from '@codemirror/lang-cpp';
-import { rust } from '@codemirror/lang-rust';
-
-const LANGS = { python, java, c: cpp, cpp, rust };
+// 言語の構文定義は、その言語のファイルを開いたときに読み込む（起動を軽くする。NFR-01）
+const LOADERS = {
+  python: () => import('@codemirror/lang-python').then((m) => m.python()),
+  java: () => import('@codemirror/lang-java').then((m) => m.java()),
+  c: () => import('@codemirror/lang-cpp').then((m) => m.cpp()),
+  cpp: () => import('@codemirror/lang-cpp').then((m) => m.cpp()),
+  rust: () => import('@codemirror/lang-rust').then((m) => m.rust()),
+};
+const loaded = new Map();
+function loadLanguage(language) {
+  if (!LOADERS[language]) return Promise.resolve(null);
+  if (!loaded.has(language))
+    loaded.set(
+      language,
+      LOADERS[language]().catch(() => null),
+    );
+  return loaded.get(language);
+}
 
 /** 行内の UTF-16 オフセットとコードポイントの列（1始まり）の相互変換。 */
 export function colFromOffset(lineText, offset) {
@@ -47,7 +59,7 @@ export function createEditor(parent, { onCursor } = {}) {
     highlightSelectionMatches(),
     syntaxHighlighting(classHighlighter),
     keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
-    lang.of(LANGS[language]?.() ?? []),
+    lang.of([]),
     ro.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
     EditorView.updateListener.of((u) => {
       if (u.selectionSet || u.docChanged) onCursor?.(api.cursor(), api.isDirty());
@@ -65,6 +77,12 @@ export function createEditor(parent, { onCursor } = {}) {
     open(text, language) {
       saved = text;
       view.setState(EditorState.create({ doc: text, extensions: extensions(language, readOnly) }));
+      // 構文定義が届いたら差し込む（届く前に別のファイルを開いていたら何もしない）
+      const doc = view.state.doc;
+      loadLanguage(language).then((support) => {
+        if (support && view.state.doc === doc)
+          view.dispatch({ effects: lang.reconfigure(support) });
+      });
     },
     setReadOnly(value) {
       readOnly = value;
