@@ -1082,6 +1082,36 @@ async function s6() {
     if (w.file.endsWith('Makefile')) throw new Error('動かない');
     return `${w.file}:${w.line}`;
   });
+  await check('Mermaid の図を頼むと、回答の中に図（SVG）が出る', async () => {
+    await s.keys('a');
+    const r = await ask(
+      'in_path の処理の流れを Mermaid の flowchart で図にして。コードブロックは ```mermaid で書いて。道具は使わなくてよい。',
+    );
+    const info = await waitFor(
+      () =>
+        s.exec(() => {
+          const figs = [...document.querySelectorAll('#chat .md-diagram')];
+          const last = figs[figs.length - 1];
+          if (!last) return null;
+          const svg = last.querySelector('.md-diagram-svg svg');
+          const note = last.querySelector('.muted')?.innerText ?? '';
+          if (!svg && note.includes('描いている')) return null; // まだ描いている
+          return {
+            svg: Boolean(svg),
+            note,
+            nodes: svg?.querySelectorAll('g').length ?? 0,
+            unsafe: svg ? svg.querySelectorAll('script, foreignObject').length : 0,
+          };
+        }),
+      '図',
+      30000,
+    ).catch(() => null);
+    await shot('s6-mermaid');
+    if (!info) throw new Error(`図の部品が無い（回答: ${r.text.slice(0, 120)}）`);
+    if (!info.svg) throw new Error(`図にならなかった: ${info.note}`);
+    if (info.unsafe) throw new Error('script / foreignObject が残っている');
+    return `SVG（g 要素 ${info.nodes} 個）`;
+  });
   await check('「見せて」と頼むと AI が場所を開く', async () => {
     await clickTree('Makefile');
     const r = await ask('candidates 関数の定義の場所をエディタで開いて見せて。');
@@ -1131,6 +1161,15 @@ async function s7() {
 }
 async function s7Persist() {
   scenario = 'S-7';
+  await check('再起動すると前の区画（AI）が開き直るが、カーソルは質問欄に入らない', async () => {
+    const r = await s.exec(() => ({
+      chat: !document.getElementById('chat').hidden,
+      inChat: Boolean(document.activeElement?.closest?.('#chat')),
+    }));
+    if (!r.chat) throw new Error('AI の区画が開き直っていない');
+    if (r.inChat) throw new Error('カーソルが質問欄にある（打ったキーが質問に入る）');
+    return 'AI の区画・カーソルは本文';
+  });
   await check('再起動してもピンとメモが残り、上に行を足すと「移動」と出る', async () => {
     await s.keys('vp');
     await s.sleep(800);

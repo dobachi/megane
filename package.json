@@ -38,7 +38,8 @@
     "@codemirror/state": "^6.7.6",
     "@codemirror/view": "^6.44.2",
     "@lezer/highlight": "^1.2.5",
-    "@tauri-apps/api": "~2.12"
+    "@tauri-apps/api": "~2.12",
+    "mermaid": "12.3.0"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",

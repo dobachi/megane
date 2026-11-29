@@ -5,6 +5,7 @@ import { el } from '../core/dom.js';
 import { segment, sourceList, provenanceLabel, usageText, pickModel } from '../core/citeview.js';
 import { markCitations } from '../core/markdown.js';
 import { renderMarkdown } from './mdview.js';
+import { diagramFigure } from './diagram.js';
 
 const MODEL_KEY = 'megane.model';
 const PREFERRED = [
@@ -157,7 +158,14 @@ export function createChat({
     const body = current.body;
     // Markdown として描く。引用は目印に置き換えてから解析し、描くときに引用ボタンへ戻す
     const { text, cites } = markCitations(segment(r.answer, r.citations));
-    body.replaceChildren(...renderMarkdown(d, text, { cites, citeNode: citeButton }));
+    // 図（```mermaid）は応答の終わりにだけ描く（途中で描くと、書きかけのコードで失敗を繰り返す）
+    body.replaceChildren(
+      ...renderMarkdown(d, text, {
+        cites,
+        citeNode: citeButton,
+        diagram: (_lang, code) => diagramFigure(d, code),
+      }),
+    );
     const sources = sourceList(r.citations);
     if (sources.length) {
       current.box.append(

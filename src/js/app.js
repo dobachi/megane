@@ -871,8 +871,9 @@ async function restoreSession() {
   const s = loadSession(localStorage, state.root);
   const path = restorablePath(s, filePaths());
   if (path) await openLocation({ path, line: s.line, col: s.col }, { record: false });
-  if (s?.pane === 'chat') ACTIONS['ai:chat']();
-  else if (s?.pane === 'pins') showPane('pins');
+  // 区画は開き直すが、カーソルは本文に置く（起動直後のキー操作が質問欄に入らないように）
+  if (s?.pane === 'chat' || s?.pane === 'pins') showPane(s.pane);
+  editor?.focus();
 }
 
 // ---- 外での変更の自動反映（Claude Code などが書き換えたとき） ----

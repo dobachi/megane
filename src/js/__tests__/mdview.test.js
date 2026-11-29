@@ -66,4 +66,31 @@ describe('renderMarkdown', () => {
     expect(div.querySelector('pre').textContent).toBe('a.rs:1-3');
     expect(div.querySelector('pre button')).toBeNull();
   });
+
+  it('図のコードブロックは diagram が返す部品にする。返さなければコードのまま', () => {
+    const seen = [];
+    const diagram = (lang, code) => {
+      seen.push([lang, code]);
+      return code.includes('skip')
+        ? null
+        : Object.assign(document.createElement('figure'), { textContent: 'fig' });
+    };
+    const div = box(
+      renderMarkdown(
+        document,
+        '```mermaid\ngraph TD; A-->B\n```\n\n```mermaid\nskip\n```\n\n```js\nx\n```',
+        {
+          diagram,
+        },
+      ),
+    );
+    expect(seen).toEqual([
+      ['mermaid', 'graph TD; A-->B'],
+      ['mermaid', 'skip'],
+    ]);
+    expect(div.querySelectorAll('figure')).toHaveLength(1);
+    expect(div.querySelectorAll('pre')).toHaveLength(2);
+    // diagram を渡さなければ（応答の途中など）、図の言語でもコードのまま
+    expect(box(renderMarkdown(document, '```mermaid\nA\n```')).querySelector('pre')).not.toBeNull();
+  });
 });

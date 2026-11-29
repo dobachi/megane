@@ -15,6 +15,7 @@ export default [
         clearTimeout: 'readonly',
         setInterval: 'readonly',
         location: 'readonly',
+        DOMParser: 'readonly',
         navigator: 'readonly',
         Node: 'readonly',
         HTMLElement: 'readonly',

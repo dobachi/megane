@@ -7,10 +7,15 @@ import { parseMarkdown, parseInline, splitMarks } from '../core/markdown.js';
 /**
  * @param {Document} d
  * @param {string} text markCitations で目印を入れた本文（目印が無くてもよい）
- * @param {{cites?: object[], citeNode?: (c: object) => Node}} [opts]
+ * @param {{cites?: object[], citeNode?: (c: object) => Node,
+ *   diagram?: (lang: string, code: string) => Node|null}} [opts]
+ *   diagram: 図の言語（mermaid）のコードブロックを図にする部品を返す。null ならコードのまま
  * @returns {Node[]}
  */
-export function renderMarkdown(d, text, { cites = [], citeNode } = {}) {
+/** 図として描くコードブロックの言語。 */
+const DIAGRAM_LANGS = new Set(['mermaid']);
+
+export function renderMarkdown(d, text, { cites = [], citeNode, diagram } = {}) {
   // 目印を戻す。引用ボタンを作れないとき（コードブロックの中など）は引用の文字に戻す
   const marks = (s, asText = false) =>
     splitMarks(s).map((p) => {
@@ -59,6 +64,9 @@ export function renderMarkdown(d, text, { cites = [], citeNode } = {}) {
       case 'para':
         return el(d, 'p', { class: 'md-p' }, inline(b.text));
       case 'code': {
+        const fig =
+          diagram && DIAGRAM_LANGS.has(b.lang.toLowerCase()) ? diagram(b.lang, b.text) : null;
+        if (fig) return fig;
         const pre = el(d, 'pre', { class: 'md-pre' }, [el(d, 'code', {}, marks(b.text, true))]);
         if (b.lang) pre.dataset.lang = b.lang;
         return pre;
