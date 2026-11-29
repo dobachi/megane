@@ -7,6 +7,8 @@
 /** 修飾つき・特殊キー（両モードで効く）。キーは normalizeKey の形。 */
 const CHORDS = {
   'Ctrl+t': { action: 'symbol:search', label: 'シンボル検索' },
+  'Ctrl+p': { action: 'file:open', label: 'ファイル名で開く' },
+  'Ctrl+o': { action: 'project:open', label: 'プロジェクトを開く' },
   'Ctrl+Shift+f': { action: 'text:search', label: 'テキスト検索' },
   'Alt+ArrowLeft': { action: 'nav:back', label: '戻る' },
   'Alt+ArrowRight': { action: 'nav:forward', label: '進む' },
@@ -201,6 +203,7 @@ export function keyGuide({ mode, pending, cursor = 'standard' }) {
       { key: 'g c', label: g.c.label },
       { key: 'g t', label: g.t.label },
       { key: 'Ctrl+T', label: 'シンボル検索' },
+      { key: 'Ctrl+P', label: 'ファイル' },
       { key: 'Alt+←', label: '戻る' },
       { key: 'e', label: '編集' },
       { key: 'a', label: SINGLES.a.label },

@@ -13,6 +13,8 @@ export default [
         console: 'readonly',
         setTimeout: 'readonly',
         clearTimeout: 'readonly',
+        setInterval: 'readonly',
+        location: 'readonly',
         navigator: 'readonly',
         Node: 'readonly',
         HTMLElement: 'readonly',

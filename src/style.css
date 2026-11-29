@@ -1137,3 +1137,28 @@ button:disabled {
   padding: 6px 8px;
   margin: 4px 0 8px;
 }
+
+/* ---- 自動アップデート ---- */
+.update-badge {
+  border: 0;
+  font-size: 12px;
+  padding: 3px 10px;
+  border-radius: 12px;
+  background: var(--okbg);
+  color: var(--ok);
+}
+.dialog.update {
+  width: 640px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 90px - 16px);
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 14px;
+}
+.update-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 16px;
+  font-size: 13px;
+}

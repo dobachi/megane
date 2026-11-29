@@ -21,6 +21,9 @@ import { openSettings } from './features/settings.js';
 import { createPins } from './features/pins.js';
 import { openHandoff } from './features/handoff.js';
 import { openSendLog } from './features/sendlog.js';
+import { matchFiles } from './core/fuzzy.js';
+import { checkUpdate } from './features/update.js';
+import { loadSession, storeSession, restorablePath } from './core/session.js';
 import { pinRange } from './core/pinview.js';
 import { highlightLang } from './core/langs.js';
 import { move, feedCount, MOTIONS } from './core/motions.js';
@@ -54,6 +57,12 @@ const state = {
   history: createHistory(),
   panel: { kind: 'hierarchy', direction: 'incoming' },
   discardArmed: null,
+  root: null,
+  pane: 'analysis',
+  /** 外での変更の自動反映: プロジェクトと開いているファイルの指紋 */
+  stamp: null,
+  openStamp: null,
+  switchArmed: null,
 };
 let editor = null;
 
@@ -63,7 +72,10 @@ async function refreshProject() {
   const head = git
     ? ` · ${git.branch ?? '(detached)'}@${(git.commit ?? 'コミットなし').slice(0, 7)}`
     : '';
-  $('project').textContent = info?.root ? `${info.root}${head}` : '（プロジェクト未選択）';
+  state.root = info?.root ?? null;
+  $('project').textContent = info?.root
+    ? `${info.root}${head}`
+    : '（プロジェクト未選択。クリックか Ctrl+O で開く）';
   state.trusted = Boolean(info?.trusted);
   const badge = $('trust');
   badge.textContent = state.trusted ? '信頼済み' : '未信頼 · 構文解析のみ';
@@ -175,6 +187,7 @@ async function openLocation(loc, { record = true } = {}) {
     }
     editor.open(opened.text, highlightLang(loc.path) ?? opened.lang);
     state.path = loc.path;
+    state.openStamp = opened.stamp ?? null;
     $('file-name').textContent = loc.path;
     state.expanded = expandTo(state.expanded, loc.path);
     renderTree();
@@ -219,6 +232,8 @@ function ensurePins() {
 }
 
 function showPane(which) {
+  state.pane = which;
+  saveSessionSoon();
   for (const name of ['analysis', 'pins', 'chat']) {
     $(name).hidden = which !== name;
     $(`tab-${name}`).classList.toggle('on', which === name);
@@ -599,6 +614,7 @@ function showSettings() {
     setTheme,
     setCursor: setCursorStyle,
     setZoom: (z) => setZoom(z),
+    checkUpdate: () => checkUpdate({ invoke: state.invoke, status }),
     setKeyguide,
     status,
   });
@@ -654,6 +670,8 @@ const ACTIONS = {
     try {
       await state.invoke('save_file', { path: state.path, text: editor.text() });
       editor.markSaved();
+      // 自分で保存した変更を「外での変更」と取り違えない
+      state.openStamp = await state.invoke('file_stamp', { path: state.path }).catch(() => null);
       $('mode').textContent = state.mode === 'edit' ? '編集' : '閲覧';
       status(`保存した: ${state.path}`);
       renderOutline();
@@ -687,6 +705,8 @@ const ACTIONS = {
   'view:pins': () => showPane('pins'),
   'handoff:open': showHandoff,
   'sendlog:open': showSendLog,
+  'file:open': fileOpen,
+  'project:open': projectPicker,
   'zoom:in': () => setZoom(stepZoom(state.zoom, 1)),
   'zoom:out': () => setZoom(stepZoom(state.zoom, -1)),
   'zoom:reset': () => setZoom(stepZoom(state.zoom, 0)),
@@ -759,6 +779,165 @@ function onKeyDown(ev) {
   }
 }
 
+// ---- ファイル名で開く（Ctrl+P） ----
+
+/** 一覧の要素は {path, lang}。パスだけを並べる。 */
+const filePaths = () => state.files.map((f) => f.path);
+
+function fileOpen() {
+  const items = (q) =>
+    matchFiles(filePaths(), q, 50).map(({ path }) => {
+      const cut = path.lastIndexOf('/') + 1;
+      return {
+        parts: [
+          el(document, 'span', { class: 'name' }, [path.slice(cut)]),
+          el(document, 'span', { class: 'loc' }, [` ${path.slice(0, cut)}`]),
+        ],
+        onPick: () => openLocation({ path, line: 1, col: 1 }),
+      };
+    });
+  openOverlay('ファイル名で開く（飛び飛びの文字でよい。空白で区切ると両方を含む）', (q) =>
+    setOverlayItems(items(q)),
+  );
+}
+
+// ---- プロジェクトを開く（Ctrl+O・ヘッダーのパス） ----
+
+async function projectPicker() {
+  const list = await state.invoke('recent_projects').catch(() => []);
+  const choose = {
+    parts: [el(document, 'span', { class: 'name' }, ['フォルダを選ぶ…'])],
+    onPick: async () => {
+      const path = await state.invoke('pick_folder').catch(() => null);
+      if (path) switchProject(path);
+    },
+  };
+  const recent = list
+    .filter((r) => r.exists && !r.current)
+    .map((r) => ({
+      parts: [
+        el(document, 'span', { class: 'name' }, [r.path.split('/').pop() || r.path]),
+        el(document, 'span', { class: 'loc' }, [` ${r.path}`]),
+      ],
+      onPick: () => switchProject(r.path),
+    }));
+  const gone = list.filter((r) => !r.exists).length;
+  openOverlay(`プロジェクトを開く${gone ? `（見つからない ${gone} 件は省いた）` : ''}`, null, [
+    choose,
+    ...(recent.length ? [{ section: true, parts: ['最近のプロジェクト'] }, ...recent] : []),
+  ]);
+}
+
+async function switchProject(path) {
+  // 未保存の変更があるときは、1回目は止めて知らせ、同じ操作をもう一度したら破棄して進む
+  if (editor.isDirty() && state.switchArmed !== path) {
+    state.switchArmed = path;
+    return status(
+      `${state.path} の変更を保存していない。もう一度選ぶと変更を破棄して切り替える`,
+      true,
+    );
+  }
+  saveSessionNow();
+  try {
+    await state.invoke('open_project', { path });
+  } catch (e) {
+    return status(`開けない: ${e?.message ?? e}`, true);
+  }
+  // 画面は読み込み直す（ツリー・履歴・チャット・ピンを1つずつ差し替えるより確実）
+  location.reload();
+}
+
+// ---- 前回の状態（プロジェクトごと） ----
+
+function saveSessionNow() {
+  if (!state.root) return;
+  const at = here();
+  storeSession(localStorage, state.root, {
+    path: state.path,
+    line: at?.line,
+    col: at?.col,
+    pane: state.pane,
+  });
+}
+let sessionTimer = null;
+function saveSessionSoon() {
+  clearTimeout(sessionTimer);
+  sessionTimer = setTimeout(saveSessionNow, 500);
+}
+
+async function restoreSession() {
+  const s = loadSession(localStorage, state.root);
+  const path = restorablePath(s, filePaths());
+  if (path) await openLocation({ path, line: s.line, col: s.col }, { record: false });
+  if (s?.pane === 'chat') ACTIONS['ai:chat']();
+  else if (s?.pane === 'pins') showPane('pins');
+}
+
+// ---- 外での変更の自動反映（Claude Code などが書き換えたとき） ----
+
+const POLL_MS = 2000;
+let polling = false;
+async function pollChanges() {
+  if (polling || document.hidden || !state.root) return;
+  polling = true;
+  try {
+    const stamp = await state.invoke('project_stamp');
+    if (state.stamp === null) {
+      state.stamp = stamp;
+      return;
+    }
+    if (stamp === state.stamp) return;
+    state.stamp = stamp;
+    await reloadFiles();
+    await reloadOpenFile();
+  } catch {
+    // 一時的に読めないことがある（書き込みの途中など）。次の回にまた見る
+  } finally {
+    polling = false;
+  }
+}
+
+async function reloadFiles() {
+  const res = await tool('list_files', { limit: 5000 });
+  if (!res.ok) return;
+  const files = res.value.items;
+  const same = (a, b) => a.length === b.length && a.every((f, i) => f.path === b[i].path);
+  if (same(files, state.files)) return;
+  state.files = files;
+  state.tree = buildTree(files);
+  renderTree();
+}
+
+async function reloadOpenFile() {
+  if (!state.path) return;
+  const now = await state.invoke('file_stamp', { path: state.path }).catch(() => null);
+  if (now === state.openStamp) return;
+  if (now === null) {
+    state.openStamp = null;
+    return status(`${state.path} は外で消された（または名前が変わった）`, true);
+  }
+  if (editor.isDirty()) {
+    state.openStamp = now; // 同じ変更で何度も知らせない
+    return status(
+      `${state.path} は外で書き換えられた。未保存の変更があるので読み直していない`,
+      true,
+    );
+  }
+  const at = here();
+  let opened;
+  try {
+    opened = await state.invoke('open_file', { path: state.path });
+  } catch {
+    return;
+  }
+  editor.open(opened.text, highlightLang(state.path) ?? opened.lang);
+  editor.setReadOnly(state.mode !== 'edit');
+  editor.goto(at.line, at.col);
+  state.openStamp = opened.stamp ?? now;
+  renderOutline();
+  status(`${state.path} が外で書き換えられたので読み直した`);
+}
+
 // ---- 起動 ----
 
 async function start() {
@@ -784,6 +963,7 @@ async function start() {
       $('mode').textContent =
         `${state.mode === 'edit' ? '編集' : '閲覧'}${dirty ? ' ・未保存' : ''}`;
       status(state.path ? `${state.path}  行 ${c.line}, 列 ${c.col}` : '');
+      saveSessionSoon();
     },
   });
 
@@ -804,6 +984,8 @@ async function start() {
   $('overlay-input').addEventListener('input', (e) => overlayOnInput?.(e.target.value));
   $('overlay').addEventListener('click', (e) => e.target === $('overlay') && closeOverlay());
   $('search-open').addEventListener('click', symbolSearch);
+  $('project').addEventListener('click', projectPicker);
+  window.addEventListener('beforeunload', saveSessionNow);
   $('theme-toggle').addEventListener('click', ACTIONS['view:theme']);
   $('settings-open').addEventListener('click', showSettings);
   $('nav-back').addEventListener('click', () => navigate('back'));
@@ -846,6 +1028,10 @@ async function start() {
       status('信頼した。言語サーバによる意味解析は M-3 から使える');
     }
   });
+  if (!state.root) {
+    setMode('read');
+    return projectPicker();
+  }
   const res = await tool('list_files', { limit: 5000 });
   if (res.ok) {
     state.files = res.value.items;
@@ -867,6 +1053,10 @@ async function start() {
   if (hint?.panel === 'pins') showPane('pins');
   if (hint?.panel === 'handoff') showHandoff();
   if (hint?.panel === 'sendlog') showSendLog();
+  if (!hint?.open && !hint?.panel) await restoreSession();
+  setInterval(pollChanges, POLL_MS);
+  // 新しい版を黙って確かめる（あればヘッダーにボタンが出る）。起動の速さに響かないよう遅らせる
+  setTimeout(() => checkUpdate({ invoke, status, quiet: true }), 3000);
   // 起動時間の計測（H-08）。計測時以外は Rust 側で何もしない
   invoke('mark_ready').catch(() => {});
 }

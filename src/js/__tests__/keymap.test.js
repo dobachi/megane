@@ -88,7 +88,8 @@ describe('helpSections', () => {
     expect(all).toContain('Ctrl+t');
     expect(all).toContain('v k');
     // ガイドに出るキーはヘルプにも必ずある（表示と定義がずれない）
-    const norm = (k) => k.replace('Ctrl+T', 'Ctrl+t').replace('Alt+←', 'Alt+ArrowLeft');
+    const norm = (k) =>
+      k.replace('Ctrl+T', 'Ctrl+t').replace('Ctrl+P', 'Ctrl+p').replace('Alt+←', 'Alt+ArrowLeft');
     for (const item of keyGuide(read).items.filter((i) => !['v', 'y'].includes(i.key))) {
       expect(all).toContain(norm(item.key));
     }

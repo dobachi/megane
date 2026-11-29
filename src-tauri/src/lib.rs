@@ -9,6 +9,9 @@ use std::sync::Mutex;
 use std::time::Instant;
 use tauri::{Emitter, Manager, State};
 
+mod recent;
+mod updater;
+
 pub mod ai;
 pub mod privileged;
 pub mod screen;
@@ -549,6 +552,7 @@ fn open_file(state: State<'_, AppState>, path: String) -> Result<Value, ToolErro
     Ok(serde_json::json!({
         "path": path,
         "lang": megane_core::lang::detect(Path::new(&path)),
+        "stamp": megane_core::files::file_stamp(&ctx.root, &path),
         "text": text,
     }))
 }
@@ -601,6 +605,111 @@ async fn save_file<R: tauri::Runtime>(
     megane_core::files::write_text_atomic(ctx, &path, &text)
 }
 
+// ---- プロジェクトを開く・最近のプロジェクト ----
+
+fn recent_file(state: &AppState) -> Result<PathBuf, ToolError> {
+    Ok(recent::file_in(&app_data(state)?))
+}
+
+/// いま開いているプロジェクトを、最近のプロジェクトの先頭に載せる。
+fn remember_project(state: &AppState) {
+    let (Ok(root), Ok(file)) = (current_root(state), recent_file(state)) else {
+        return;
+    };
+    let list = recent::push(recent::load(&file), &root.display().to_string(), now_secs());
+    let _ = recent::save(&file, &list);
+}
+
+/// 最近のプロジェクト。いまも在るかと、いま開いているかを添える。
+#[tauri::command]
+fn recent_projects(state: State<'_, AppState>) -> Result<Vec<Value>, ToolError> {
+    let current = current_root(&state).ok().map(|r| r.display().to_string());
+    Ok(recent::load(&recent_file(&state)?)
+        .into_iter()
+        .map(|r| {
+            serde_json::json!({
+                "path": r.path,
+                "opened": r.opened,
+                "exists": Path::new(&r.path).is_dir(),
+                "current": current.as_deref() == Some(r.path.as_str()),
+            })
+        })
+        .collect())
+}
+
+/// 一覧から外す（フォルダ自体には触らない）。
+#[tauri::command]
+fn forget_project(state: State<'_, AppState>, path: String) -> Result<(), ToolError> {
+    let file = recent_file(&state)?;
+    recent::save(&file, &recent::remove(recent::load(&file), &path)).map_err(io_tool)
+}
+
+/// フォルダを選ぶネイティブのダイアログ。選ばなければ None。
+// async にするのは、ネイティブのダイアログをメインスレッドで待つと固まるため（save_file と同じ）
+#[tauri::command]
+async fn pick_folder<R: tauri::Runtime>(app: tauri::AppHandle<R>) -> Option<String> {
+    use tauri_plugin_dialog::DialogExt;
+    app.dialog()
+        .file()
+        .set_title("開くプロジェクトのフォルダ")
+        .blocking_pick_folder()
+        .and_then(|p| p.into_path().ok())
+        .map(|p| p.display().to_string())
+}
+
+/// プロジェクトを切り替える。開いたファイル・保存の承認・会話は前のプロジェクトのものなので捨てる。
+/// 画面はこのあと読み込み直す（画面の状態を1つずつ差し替えるより確実）。
+#[tauri::command]
+fn open_project(state: State<'_, AppState>, path: String) -> Result<String, ToolError> {
+    let dir = PathBuf::from(&path);
+    if !dir.is_dir() {
+        return Err(ToolError::new(
+            "not_found",
+            format!("{path} はフォルダでない"),
+        ));
+    }
+    let dir = dir.canonicalize().unwrap_or(dir);
+    {
+        let mut conv = state
+            .conv
+            .try_lock()
+            .map_err(|_| ToolError::new("busy", "AI の応答の途中。終わってから切り替える"))?;
+        *conv = Conversation::default();
+    }
+    if let Ok(mut c) = state.ctx.lock() {
+        *c = Some(Context::new(dir.clone()));
+    }
+    if let Ok(mut o) = state.opened.lock() {
+        o.clear();
+    }
+    if let Ok(mut a) = state.approved.lock() {
+        a.clear();
+    }
+    remember_project(&state);
+    Ok(dir.display().to_string())
+}
+
+// ---- 外での変更の自動反映 ----
+
+/// プロジェクト全体の指紋。画面が数秒ごとに比べ、変わっていたらツリーと開いているファイルを読み直す。
+// 数千ファイルを辿るので、メインスレッドで走らせない（async + spawn_blocking）
+#[tauri::command]
+async fn project_stamp(state: State<'_, AppState>) -> Result<String, ToolError> {
+    let root = current_root(&state)?;
+    tauri::async_runtime::spawn_blocking(move || megane_core::files::project_stamp(&root))
+        .await
+        .map_err(|e| ToolError::new("internal", e.to_string()))
+}
+
+/// 1つのファイルの指紋（無ければ null）。
+#[tauri::command]
+fn file_stamp(state: State<'_, AppState>, path: String) -> Result<Option<String>, ToolError> {
+    Ok(megane_core::files::file_stamp(
+        &current_root(&state)?,
+        &path,
+    ))
+}
+
 /// 実機確認用: 起動時に開く位置と右パネル（MEGANE_OPEN=path:行、MEGANE_PANEL=incoming など）。
 #[tauri::command]
 fn startup_hint() -> Value {
@@ -623,7 +732,11 @@ pub fn run() {
     let started = Instant::now();
     let arg = std::env::args().nth(1);
     let env = std::env::var("MEGANE_ROOT").ok();
-    let cwd = std::env::current_dir().ok();
+    // いまのフォルダは、git の管理下のときだけ使う。メニューから起動するとホームなどになり、
+    // それをプロジェクトとして開くと重い。無ければ setup で最後に開いたプロジェクトを開く
+    let cwd = std::env::current_dir()
+        .ok()
+        .filter(|c| c.join(".git").exists());
     let root = pick_root(arg.as_deref(), env.as_deref(), cwd.as_deref());
     let state = AppState {
         registry: {
@@ -645,6 +758,7 @@ pub fn run() {
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(state)
         .setup(|app| {
             let handle = app.handle().clone();
@@ -665,9 +779,16 @@ pub fn run() {
                 *c = Some(TrustStore::open(dir.join("send_consent.json")));
             }
             ai::prune_logs(&ai::log_dir(&dir), now_secs());
+            let last = recent::last_existing(&recent::load(&recent::file_in(&dir)));
             if let Ok(mut d) = st.app_data.lock() {
                 *d = Some(dir);
             }
+            if let Ok(mut c) = st.ctx.lock() {
+                if c.is_none() {
+                    *c = last.map(Context::new);
+                }
+            }
+            remember_project(&st);
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
@@ -680,6 +801,14 @@ pub fn run() {
             ai_reset,
             ai_send_log,
             set_zoom,
+            recent_projects,
+            forget_project,
+            pick_folder,
+            open_project,
+            project_stamp,
+            file_stamp,
+            updater::update_check,
+            updater::update_install,
             pins_list,
             pin_add,
             pin_update,

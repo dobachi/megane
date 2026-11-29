@@ -16,7 +16,16 @@ import {
  *   setTheme: Function, setCursor: Function, setKeyguide: Function, setZoom: Function,
  *   status: Function}} deps
  */
-export function openSettings({ invoke, get, setTheme, setCursor, setKeyguide, setZoom, status }) {
+export function openSettings({
+  invoke,
+  get,
+  setTheme,
+  setCursor,
+  setKeyguide,
+  setZoom,
+  checkUpdate,
+  status,
+}) {
   const d = document;
   const cur = get();
   const close = () => back.remove();
@@ -93,6 +102,11 @@ export function openSettings({ invoke, get, setTheme, setCursor, setKeyguide, se
       status(`保存できない: ${e?.message ?? e}`, true);
     }
   });
+  const updateBtn = el(d, 'button', {}, ['更新を確かめる']);
+  updateBtn.addEventListener('click', () => {
+    close();
+    checkUpdate?.();
+  });
   const done = el(d, 'button', {}, ['閉じる']);
   done.addEventListener('click', close);
 
@@ -109,7 +123,7 @@ export function openSettings({ invoke, get, setTheme, setCursor, setKeyguide, se
     row('キーガイド', guide),
     el(d, 'div', { class: 'settings-section' }, ['AI の上限（超えたらそこで止めて答えさせる）']),
     ...limitRows,
-    el(d, 'div', { class: 'settings-actions' }, [save, done]),
+    el(d, 'div', { class: 'settings-actions' }, [save, updateBtn, done]),
   ]);
   dialog.setAttribute('role', 'dialog');
   dialog.setAttribute('aria-label', '設定');

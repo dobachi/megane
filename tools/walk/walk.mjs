@@ -785,6 +785,137 @@ async function s10() {
   await shot('s10-vim');
 }
 
+// ---- プロジェクトを開く・前回の状態・ファイル名で開く・外での変更の反映（v0.1.5）----
+const proj2 = join(W, 'proj2');
+/** 起動前に、2つ目のプロジェクトを作り、最近のプロジェクトに載せておく（フォルダのダイアログは押さない）。 */
+function seedRecent() {
+  mkdirSync(proj2, { recursive: true });
+  writeFileSync(join(proj2, 'hello.py'), 'def hello():\n    return 1\n');
+  const dir = join(W, 'data', 'com.dobachi.megane');
+  mkdirSync(dir, { recursive: true });
+  writeFileSync(join(dir, 'recent.json'), JSON.stringify([{ path: proj2, opened: 1 }]));
+}
+/** 読み込み直しの途中は exec が失敗するので、通るまで待つ。 */
+async function waitFor(fn, what, timeout = 10000) {
+  const end = Date.now() + timeout;
+  for (;;) {
+    try {
+      const v = await fn();
+      if (v) return v;
+    } catch {
+      // 読み込み直しの途中
+    }
+    if (Date.now() > end) throw new Error(`待ちきれない: ${what}`);
+    await s.sleep(250);
+  }
+}
+async function pickOverlay(text) {
+  // 人と同じく ↓ と Enter で選ぶ（入力欄の無いオーバーレイの行は、WebDriver が押せない扱いにする）
+  const index = await waitFor(
+    () =>
+      s.exec((t) => {
+        const lis = [...document.querySelectorAll('#overlay-list li')];
+        const i = lis.findIndex((x) => x.innerText.includes(t));
+        return i >= 0 ? i + 1 : 0; // 0 は「まだ無い」と区別するため 1 から
+      }, text),
+    `候補「${text}」`,
+  );
+  for (let i = 1; i < index; i++) await s.keys([KEY.ArrowDown]);
+  await s.keys([KEY.Enter]);
+}
+async function sWork() {
+  scenario = 'S-11';
+  const ctrlP = async (q) => {
+    await s.keys(KEY.Escape);
+    await s.keys([KEY.Control, 'p']);
+    await s.sleep(300);
+    await s.keys(q);
+    await waitFor(
+      () => s.exec(() => document.getElementById('overlay-list')?.children.length > 0),
+      '候補',
+    );
+    await shot('s11-ctrlp');
+    await s.keys(KEY.Enter);
+    await s.sleep(800);
+  };
+  await check('Ctrl+P でファイル名の一部から開く', async () => {
+    // S-5 が fude.rs に未保存の変更を残しているので、1回目は止まり、2回目で破棄して開く
+    await ctrlP('apps.rs');
+    await ctrlP('apps.rs');
+    const w = await where();
+    if (!w.file.endsWith('src-tauri/src/apps.rs')) throw new Error(JSON.stringify(w));
+    return `${w.file}（${await s.text('#mode')}）`;
+  });
+  await check('外でファイルを足すと、ツリーに出る', async () => {
+    writeFileSync(join(proj, 'walk-added.md'), '# added\n');
+    await waitFor(
+      () =>
+        s.exec(() =>
+          [...document.querySelectorAll('#files li')].some(
+            (li) => li.lastChild?.textContent === 'walk-added.md',
+          ),
+        ),
+      'ツリーの更新',
+    );
+    return 'walk-added.md';
+  });
+  await check('開いているファイルを外で書き換えると、読み直してカーソルを保つ', async () => {
+    const before = await where();
+    const f = join(proj, 'src-tauri/src/apps.rs');
+    writeFileSync(f, `${readFileSync(f, 'utf8')}\n// walk-external-edit\n`);
+    let last = '';
+    const msg = await waitFor(async () => {
+      last = await statusText();
+      return last.includes('読み直した') ? last : null;
+    }, '読み直しの知らせ').catch((e) => {
+      throw new Error(`${e.message}（状態行: ${last}）`);
+    });
+    const after = await where();
+    if (after.line !== before.line) throw new Error(`行 ${before.line} → ${after.line}`);
+    return msg;
+  });
+  let lastLine = 0;
+  await check('Ctrl+O で最近のプロジェクトに切り替えられる', async () => {
+    await openBySymbol('in_path');
+    lastLine = (await where()).line;
+    await s.keys([KEY.Control, 'o']);
+    await pickOverlay('proj2');
+    await waitFor(
+      () => s.exec(() => document.getElementById('project')?.innerText.includes('proj2')),
+      '切り替え',
+    );
+    await waitFor(
+      () =>
+        s.exec(() =>
+          [...document.querySelectorAll('#files li')].some(
+            (li) => li.lastChild?.textContent === 'hello.py',
+          ),
+        ),
+      '2つ目のプロジェクトのツリー',
+    );
+    await shot('s11-proj2');
+    return 'proj2（hello.py）';
+  });
+  await check('元のプロジェクトに戻ると、前に開いていたファイルと行に戻る', async () => {
+    await s.keys([KEY.Control, 'o']);
+    await pickOverlay(proj);
+    await waitFor(
+      () =>
+        s.exec((p) => {
+          const t = document.getElementById('project')?.innerText ?? '';
+          return t.startsWith(p) && !t.includes('proj2');
+        }, proj),
+      '切り替え',
+    );
+    const w = await waitFor(async () => {
+      const x = await where();
+      return x.file.endsWith('fude.rs') ? x : null;
+    }, '前回のファイル');
+    if (w.line !== lastLine) throw new Error(`行 ${lastLine} のはずが ${w.line}`);
+    return `${w.file}:${w.line}`;
+  });
+}
+
 async function s10Persist() {
   scenario = 'S-10';
   await check('再起動しても Vim 風のまま', async () => {
@@ -1139,6 +1270,7 @@ try {
     await s7Persist();
   } else {
     seedPin();
+    seedRecent();
     await start();
     await s1();
     await s2();
@@ -1147,6 +1279,7 @@ try {
     await s8();
     await s5();
     await s10();
+    await sWork();
     await s.close();
     await start(); // 再起動（同じ隔離ホーム）
     await s4Persist();

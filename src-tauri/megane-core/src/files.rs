@@ -136,10 +136,61 @@ pub fn write_text_atomic(ctx: &Context, rel: &str, text: &str) -> Result<(), Too
     })
 }
 
+/// 1つのファイルの指紋（更新時刻とサイズ）。無ければ None。外での変更を見つけるのに使う（自動反映）。
+pub fn file_stamp(root: &Path, rel: &str) -> Option<String> {
+    let abs = resolve_in_root(root, rel).ok()?;
+    let meta = std::fs::metadata(abs).ok()?;
+    let t = meta
+        .modified()
+        .ok()
+        .and_then(|m| m.duration_since(std::time::UNIX_EPOCH).ok())
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    Some(format!("{t}-{}", meta.len()))
+}
+
+/// プロジェクト全体の指紋。一覧に出すファイル（.gitignore・隠しを除く）の名前・更新時刻・サイズから作る。
+/// 足す・消す・書き換えるのどれでも変わる。中身は読まないので、数千ファイルでも軽い。
+pub fn project_stamp(root: &Path) -> String {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    let files = walk_files(root, root);
+    files.len().hash(&mut h);
+    for rel in &files {
+        rel.hash(&mut h);
+        file_stamp(root, rel).hash(&mut h);
+    }
+    format!("{:016x}", h.finish())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use std::fs;
+
+    #[test]
+    fn stamps_change_when_files_are_added_edited_or_removed_but_not_for_ignored_ones() {
+        let dir = project();
+        let r = dir.path();
+        let s0 = project_stamp(r);
+        assert_eq!(project_stamp(r), s0, "変えていなければ同じ");
+        // .gitignore で除いたもの・隠しファイルは一覧に出ないので、指紋も変わらない
+        fs::write(r.join("build/new.o"), "x").unwrap();
+        fs::write(r.join(".env"), "SECRET=2").unwrap();
+        assert_eq!(project_stamp(r), s0);
+        let f0 = file_stamp(r, "README.md").unwrap();
+        fs::write(r.join("README.md"), "# changed").unwrap();
+        let s1 = project_stamp(r);
+        assert_ne!(s1, s0, "書き換え");
+        assert_ne!(file_stamp(r, "README.md").unwrap(), f0);
+        fs::write(r.join("src/new.py"), "").unwrap();
+        let s2 = project_stamp(r);
+        assert_ne!(s2, s1, "追加");
+        fs::remove_file(r.join("src/new.py")).unwrap();
+        assert_ne!(project_stamp(r), s2, "削除");
+        assert_eq!(file_stamp(r, "nope.txt"), None);
+        assert_eq!(file_stamp(r, "../outside"), None);
+    }
 
     fn project() -> tempfile::TempDir {
         let dir = tempfile::tempdir().unwrap();
