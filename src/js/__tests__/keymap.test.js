@@ -1,5 +1,12 @@
 import { describe, it, expect } from 'vitest';
-import { normalizeKey, resolveKey, keyGuide, helpSections, modeFor } from '../core/keymap.js';
+import {
+  normalizeKey,
+  resolveKey,
+  keyGuide,
+  helpSections,
+  modeFor,
+  isModifierOnly,
+} from '../core/keymap.js';
 
 const read = { mode: 'read', pending: null };
 const edit = { mode: 'edit', pending: null };
@@ -156,5 +163,16 @@ describe('Vim 風のカーソル移動', () => {
     const all = helpSections().flatMap((s) => s.items.map((i) => i.key));
     expect(all).toContain('Ctrl+d');
     expect(all).toContain('g g');
+  });
+});
+
+describe('isModifierOnly', () => {
+  it('修飾キーだけの keydown を見分ける（12G の Shift で回数を消さないため）', () => {
+    for (const key of ['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock'])
+      expect(isModifierOnly({ key })).toBe(true);
+  });
+  it('文字や名前つきのキーは修飾キーではない', () => {
+    for (const key of ['G', 'g', '?', '1', 'Escape', 'Enter', 'ArrowLeft', 'F1'])
+      expect(isModifierOnly({ key })).toBe(false);
   });
 });

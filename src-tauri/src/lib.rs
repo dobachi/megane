@@ -99,8 +99,10 @@ fn project_info(state: State<'_, AppState>) -> Value {
 }
 
 /// プロジェクトに信頼を与える。ネイティブのダイアログで確認し、アプリのデータ領域に保存する（NFR-14, D-27）。
+// async にするのは、ネイティブの確認（blocking_show）をメインスレッドで待つと固まるため。
+// Tauri は async でないコマンドをメインスレッドで走らせる（自動ウォークスルーで発見）。
 #[tauri::command]
-fn grant_trust<R: tauri::Runtime>(
+async fn grant_trust<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
 ) -> Result<bool, ToolError> {
@@ -414,8 +416,10 @@ fn ai_reset(state: State<'_, AppState>) -> Result<(), ToolError> {
 
 /// AI に送る。最初の送信はプロジェクトごとにネイティブで確認する。応答はイベントで流す
 /// （ai-event: 本文の断片と道具の実行、ai-done: 結果、ai-error: 失敗）。
+// async にするのは、ネイティブの確認（blocking_show）をメインスレッドで待つと固まるため。
+// Tauri は async でないコマンドをメインスレッドで走らせる（自動ウォークスルーで発見）。
 #[tauri::command]
-fn ai_send<R: tauri::Runtime>(
+async fn ai_send<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     text: String,
@@ -527,8 +531,10 @@ fn open_file(state: State<'_, AppState>, path: String) -> Result<Value, ToolErro
 }
 
 /// エディタの内容を保存する。開いたファイルにだけ書き、最初の保存はネイティブのダイアログで確認する（D-26）。
+// async にするのは、ネイティブの確認（blocking_show）をメインスレッドで待つと固まるため。
+// Tauri は async でないコマンドをメインスレッドで走らせる（自動ウォークスルーで発見）。
 #[tauri::command]
-fn save_file<R: tauri::Runtime>(
+async fn save_file<R: tauri::Runtime>(
     app: tauri::AppHandle<R>,
     state: State<'_, AppState>,
     path: String,

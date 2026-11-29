@@ -3,7 +3,14 @@
 
 import { callTool } from './core/tools.js';
 import { el } from './core/dom.js';
-import { normalizeKey, resolveKey, keyGuide, helpSections, modeFor } from './core/keymap.js';
+import {
+  normalizeKey,
+  resolveKey,
+  keyGuide,
+  helpSections,
+  modeFor,
+  isModifierOnly,
+} from './core/keymap.js';
 import { loadTheme, storeTheme, nextTheme, applyTheme, themeLabel } from './core/theme.js';
 import { createHistory } from './core/navhistory.js';
 import { buildTree, flattenTree, expandTo } from './core/tree.js';
@@ -618,7 +625,11 @@ const ACTIONS = {
       status(`保存できない: ${err?.message ?? err}`, true);
     }
   },
-  'mode:edit': () => state.path && setMode('edit'),
+  'mode:edit': () => {
+    if (!state.path) return;
+    setMode('edit');
+    editor.focus(); // Ctrl+T などで跳んだ直後はフォーカスがエディタの外にあり、打った文字が入らない
+  },
   'mode:read': () => setMode('read'),
   'help:open': showHelp,
   'ai:chat': () => {
@@ -672,6 +683,7 @@ function onKeyDown(ev) {
     return;
   }
   if (document.querySelector('.dialog.settings, .dialog.handoff')) return;
+  if (isModifierOnly(ev)) return; // 回数と二打鍵の途中を保つ
   const key = normalizeKey(ev);
   const mode = modeFor(ev.target, state.mode);
   // Vim 風の回数（5j など）。二打鍵の途中でも受ける（5gg）

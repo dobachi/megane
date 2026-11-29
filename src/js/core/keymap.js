@@ -82,6 +82,15 @@ const PREFIXES = {
 };
 
 /**
+ * 修飾キーだけを押した（Shift・Ctrl・Alt・Meta の keydown）か。
+ * これを普通のキーとして扱うと、「12G」の Shift で回数が消え、「g」の後の Shift で二打鍵が途切れる。
+ * @param {{key: string}} ev
+ */
+export function isModifierOnly(ev) {
+  return ['Shift', 'Control', 'Alt', 'Meta', 'AltGraph', 'CapsLock'].includes(ev.key);
+}
+
+/**
  * KeyboardEvent 相当から、表の引き方にそろえたキー名を作る。
  * 1文字のキーは Shift を含めず文字そのもの（'?' など）。修飾つきは 'Ctrl+Shift+f' のように小文字。
  * @param {{key: string, ctrlKey?: boolean, metaKey?: boolean, altKey?: boolean, shiftKey?: boolean}} ev
