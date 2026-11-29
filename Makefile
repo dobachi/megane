@@ -1,5 +1,5 @@
 .PHONY: help doctor setup dev build build-frontend test test-js test-rust lint lint-js lint-rust \
-        format format-js format-rust format-check docgate check walk walk-ai release clean
+        format format-js format-rust format-check docgate check walk walk-ai walk-hier release clean
 
 UNAME_S := $(shell uname -s)
 
@@ -20,6 +20,7 @@ help:
 	@echo "  make check        format-check + lint + test + フロントのビルド + docgate"
 	@echo "  make walk         ウォークスルーを自動で歩く（Linux。PROJECT=開くプロジェクト。docs/WALKTHROUGH-AUTO.md）"
 	@echo "  make walk-ai      AI を使うシナリオ（S-6〜S-9）を自動で歩く（OpenRouter に送信・費用あり）"
+	@echo "  make walk-hier    型階層（S-3）を、同梱の継承の多い題材（Python・Java）で歩く"
 
 doctor:
 	@missing=0; \
@@ -105,6 +106,16 @@ walk-ai:
 	W=$$(OPENROUTER_API_KEY="$$key" tools/walk/env.sh up "$(PROJECT)") || exit 1; \
 	unset key; \
 	node tools/walk/walk.mjs "$$W" --ai; r=$$?; \
+	tools/walk/env.sh stop "$$W"; \
+	echo "結果: $$W/report.md（スクリーンショットは $$W/shots/）"; \
+	exit $$r
+
+# 型階層（S-3）を、同梱の継承の多い題材で歩く。tana は継承が少なく、空の場合しか確かめられないため
+walk-hier:
+	npm run build:frontend
+	cd src-tauri && cargo build --release -p megane
+	@W=$$(tools/walk/env.sh up tools/walk/fixture-oop) || exit 1; \
+	node tools/walk/walk.mjs "$$W" --hier; r=$$?; \
 	tools/walk/env.sh stop "$$W"; \
 	echo "結果: $$W/report.md（スクリーンショットは $$W/shots/）"; \
 	exit $$r

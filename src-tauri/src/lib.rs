@@ -198,6 +198,14 @@ fn app_data(state: &AppState) -> Result<PathBuf, ToolError> {
         .ok_or_else(|| ToolError::new("internal", "アプリのデータ領域が無い"))
 }
 
+/// このプロジェクトで OpenRouter に送った記録（新しい順）。送った本文そのままを返す（S-9）。
+#[tauri::command]
+fn ai_send_log(state: State<'_, AppState>) -> Result<Vec<Value>, ToolError> {
+    let root = current_root(&state)?;
+    let dir = ai::log_dir(&app_data(&state)?);
+    Ok(ai::read_logs(&dir, &root, 50))
+}
+
 #[tauri::command]
 fn ai_limits_get(state: State<'_, AppState>) -> Result<Limits, ToolError> {
     Ok(settings::load(&app_data(&state)?).ai_limits)
@@ -655,6 +663,7 @@ pub fn run() {
             ai_set_key,
             ai_models,
             ai_reset,
+            ai_send_log,
             pins_list,
             pin_add,
             pin_update,

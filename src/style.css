@@ -633,10 +633,14 @@ kbd {
 }
 .chat-head {
   display: flex;
+  flex-wrap: wrap; /* 狭いときはボタンの中ではなく、行ごと折り返す */
   gap: 6px;
   align-items: center;
   padding: 10px 12px 8px;
   border-bottom: 1px solid var(--line);
+}
+.chat-head button {
+  white-space: nowrap;
 }
 .chat-model {
   margin-left: auto;
@@ -984,4 +988,64 @@ button:disabled {
   padding: 0;
   margin-right: -6px;
   font-size: 13px;
+}
+
+/* ---- 送信ログ ---- */
+.dialog.sendlog {
+  width: 820px;
+  max-width: calc(100vw - 32px);
+  max-height: calc(100vh - 90px - 16px); /* 依頼文と同じ。ボタンを窓の外に出さない */
+  display: flex;
+  flex-direction: column;
+  padding-bottom: 14px;
+}
+.sendlog-note {
+  margin: 0 16px 8px;
+  font-size: 12px;
+}
+.sendlog-tools {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  padding: 0 16px 8px;
+}
+.sendlog-filter {
+  flex: 1 1 auto;
+  background: var(--input);
+  color: var(--fg);
+  border: 1px solid var(--ctl);
+  border-radius: 4px;
+  font: inherit;
+  font-size: 12.5px;
+  padding: 4px 7px;
+}
+.sendlog-count {
+  font-size: 12px;
+  white-space: nowrap;
+}
+.sendlog-list {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow: auto;
+  padding: 0 16px;
+}
+.sendlog-item summary {
+  cursor: pointer;
+  padding: 4px 0;
+  font-size: 12.5px;
+  border-bottom: 1px solid var(--line);
+}
+.sendlog-time {
+  font-family: var(--mono);
+}
+.sendlog-body {
+  font-family: var(--mono);
+  font-size: 11.5px;
+  white-space: pre-wrap;
+  word-break: break-all;
+  max-height: 360px;
+  overflow: auto;
+  background: var(--input);
+  padding: 6px 8px;
+  margin: 4px 0 8px;
 }

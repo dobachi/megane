@@ -1,6 +1,8 @@
 // walk.mjs — docs/WALKTHROUGH.md のうち AI を使わないシナリオ（S-1・S-2・S-5・S-10）を自動で歩く。
 //
-//   node tools/walk/walk.mjs <作業場所>      # 作業場所は tools/walk/env.sh up が返したもの
+//   node tools/walk/walk.mjs <作業場所>          # 作業場所は tools/walk/env.sh up が返したもの
+//   node tools/walk/walk.mjs <作業場所> --ai     # AI を使うシナリオ（S-6〜S-9）
+//   node tools/walk/walk.mjs <作業場所> --hier   # 型階層（S-3）を tools/walk/fixture-oop で
 //
 // 結果は <作業場所>/report.md と <作業場所>/shots/*.png。判定は「操作が通ったか・その文言が出たか」まで。
 // 「画面だけで分かるか」は判定しない（スクリーンショットを人かレビューの AI が読む）。
@@ -13,11 +15,13 @@ import { session, KEY } from './wd.mjs';
 
 const W = resolve(process.argv[2] ?? '');
 if (!process.argv[2]) {
-  console.error('使い方: node tools/walk/walk.mjs <作業場所> [--ai]');
+  console.error('使い方: node tools/walk/walk.mjs <作業場所> [--ai | --hier]');
   process.exit(2);
 }
 // --ai: AI を使うシナリオ（S-6〜S-9）だけを歩く。OpenRouter に送信し、費用がかかる
 const AI = process.argv.includes('--ai');
+// --hier: 型階層（S-3）だけを、継承の多い題材（tools/walk/fixture-oop）で歩く
+const HIER = process.argv.includes('--hier');
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const app = process.env.MEGANE_BIN ?? join(root, 'src-tauri/target/release/megane');
 const display = process.env.WALK_DISPLAY ?? ':97';
@@ -42,9 +46,35 @@ async function check(step, fn) {
     record(step, 'FAIL', String(e.message ?? e).slice(0, 300));
   }
 }
+/**
+ * スクリーンショット。Xvfb の画面から窓を直接撮る（ImageMagick の import）。
+ * WebKitWebDriver の screenshot は、画面が静止していると次の描画を待ち続けて時間切れになり、
+ * 一度そうなると以後も撮れない。import が無いときだけ WebDriver で撮る。
+ * 撮れなくても手順は止めないが、撮れなかったことは出す。
+ */
 async function shot(name) {
   const f = `shots/${String(++shotNo).padStart(2, '0')}-${name}.png`;
-  await s.shot(join(W, f)).catch(() => {});
+  const out = join(W, f);
+  try {
+    const env = { ...process.env, DISPLAY: display };
+    // 同じ名前で画面に出ていない窓（GTK のまとめ役）もあるので、見えている窓だけに絞る
+    const win = execFileSync('xdotool', ['search', '--onlyvisible', '--name', 'Megane'], { env })
+      .toString()
+      .trim()
+      .split('\n')[0];
+    // Xvfb では、起動して間もなく X の窓への描画が止まる（DOM は更新され続ける）。そのまま撮ると古い画面になる。
+    // マウス・キー・フォーカスのイベントでは戻らず、窓の大きさを 1px 変えて戻すと今の状態が描かれる
+    const geo = execFileSync('xdotool', ['getwindowgeometry', '--shell', win], { env }).toString();
+    const [w, h] = ['WIDTH', 'HEIGHT'].map((k) => geo.match(new RegExp(`${k}=(\\d+)`))[1]);
+    execFileSync('xdotool', ['windowsize', win, String(Number(w) + 1), h], { env });
+    await s.sleep(300);
+    execFileSync('xdotool', ['windowsize', win, w, h], { env });
+    await s.sleep(500);
+    execFileSync('import', ['-window', win, out], { env, timeout: 15000, stdio: 'pipe' });
+  } catch (e) {
+    if (e.code !== 'ENOENT') console.error(`! import で撮れない（${f}）: ${e.message}`);
+    await s.shot(out).catch((e2) => console.error(`! 撮れない（${f}）: ${e2.message}`));
+  }
   return f;
 }
 
@@ -477,6 +507,100 @@ async function s3() {
     const t = (await s.text('#panel-list')) ?? '';
     if (!t.includes('Default')) throw new Error(`一覧: ${t.slice(0, 200)}`);
     return (await s.text('#panel-note'))?.split('·')[0].trim();
+  });
+}
+
+// ---- S-3 を継承の多い題材で（make walk-hier）----
+/** 同じ名前の型が複数あるとき、候補の行に出るパスの一部（suffix）で選んで開く。 */
+async function openSymbolIn(name, suffix) {
+  await s.keys([KEY.Control, 't']);
+  await s.sleep(300);
+  await s.keys(name);
+  await s.wait(() => s.exec(() => document.getElementById('overlay-list')?.children.length > 0), {
+    what: `シンボル検索の候補（${name}）`,
+  });
+  await s.sleep(300);
+  // 名前が完全に一致する型の行だけを選ぶ（Shape で ShapeBox、Circle でコンストラクタを開かない）
+  const ok = await s.exec(
+    (n, suf) => {
+      document.querySelectorAll('[data-walk]').forEach((e) => e.removeAttribute('data-walk'));
+      const hit = [...document.querySelectorAll('#overlay-list li')].find(
+        (li) =>
+          li.querySelector('.name')?.textContent === n &&
+          /class|interface|struct|trait|enum/.test(li.querySelector('.kind')?.textContent ?? '') &&
+          (li.querySelector('.loc')?.textContent ?? '').includes(suf),
+      );
+      if (!hit) return false;
+      hit.setAttribute('data-walk', '1');
+      return true;
+    },
+    name,
+    suffix,
+  );
+  if (!ok) throw new Error(`候補に型 ${name}（${suffix}）が無い`);
+  await s.click('[data-walk]');
+  await s.sleep(800);
+}
+async function hierPanel(keys) {
+  await s.keys(keys);
+  await s.sleep(1000);
+  return { list: (await s.text('#panel-list')) ?? '', note: (await s.text('#panel-note')) ?? '' };
+}
+/** 一覧に want がすべてあり、notWant が1つも無いことを確かめる。 */
+function expectList(list, want, notWant = []) {
+  const missing = want.filter((w) => !list.includes(w));
+  const extra = notWant.filter((w) => list.includes(w));
+  if (missing.length || extra.length)
+    throw new Error(
+      `足りない: ${missing.join(', ') || 'なし'} / 混ざった: ${extra.join(', ') || 'なし'} / 一覧: ${list.replace(/\s+/g, ' ').slice(0, 300)}`,
+    );
+}
+async function s3oop() {
+  scenario = 'S-3';
+  await check('Python の Circle で g t: 親型は Python の Shape だけ', async () => {
+    await openSymbolIn('Circle', 'shapes.py');
+    const r = await hierPanel('gt');
+    await shot('s3oop-py-circle');
+    expectList(r.list, ['Shape', 'shapes.py'], ['.java']);
+    return r.note.split('·')[0].trim();
+  });
+  await check(
+    'Python の Shape で g s: 子型は Circle と Square（Java の型は混ざらない）',
+    async () => {
+      await openSymbolIn('Shape', 'shapes.py');
+      const r = await hierPanel('gs');
+      expectList(r.list, ['Circle', 'Square', 'shapes.py'], ['Triangle', 'Base', '.java']);
+      return r.note.split('·')[0].trim();
+    },
+  );
+  await check(
+    'Java の Shape で g s: 子型は Base と Triangle（Python の型は混ざらない）',
+    async () => {
+      await openSymbolIn('Shape', 'Shape.java');
+      const r = await hierPanel('gs');
+      await shot('s3oop-java-shape');
+      expectList(r.list, ['Base', 'Triangle', '.java'], ['Square', 'shapes.py']);
+      return r.note.split('·')[0].trim();
+    },
+  );
+  await check('Java の Circle で g t: Base を経て Shape まで辿る', async () => {
+    await openSymbolIn('Circle', 'Circle.java');
+    const r = await hierPanel('gt');
+    expectList(r.list, ['Base', 'Shape', '.java'], ['shapes.py']);
+    return r.note.split('·')[0].trim();
+  });
+  await check('総称型の基底を辿る（Python の ShapeBox → Box[Shape]）', async () => {
+    await openSymbolIn('ShapeBox', 'shapes.py');
+    const r = await hierPanel('gt');
+    expectList(r.list, ['Box']);
+    return r.note.split('·')[0].trim();
+  });
+  await check('総称型の基底を辿る（Java の TriangleRepo → Repo<Triangle>）', async () => {
+    await openSymbolIn('TriangleRepo', 'Repo.java');
+    const r = await hierPanel('gt');
+    await shot('s3oop-java-generic');
+    expectList(r.list, ['Repo']);
+    return r.note.split('·')[0].trim();
   });
 }
 
@@ -923,10 +1047,47 @@ async function s9() {
     if (hits.length) throw new Error(hits.join(', '));
     return '含まない';
   });
+  await check('チャットの「送信ログ」で送った中身を見られ、秘密で絞ると 0 件になる', async () => {
+    try {
+      await clickText('#chat .chat-head', '送信ログ', { tag: 'button' });
+      await s.wait(() => s.exec(() => !!document.querySelector('.dialog.sendlog')), {
+        what: '送信ログの窓',
+      });
+      const rows = await s.exec(() => document.querySelectorAll('.sendlog-item').length);
+      if (!rows) throw new Error('記録が1件も出ない');
+      // 質問に書いた文字は見つかり、秘密の全体は見つからない
+      const count = async (q) => {
+        await s.exec((v) => {
+          const f = document.querySelector('.sendlog-filter');
+          f.value = v;
+          f.dispatchEvent(new Event('input'));
+        }, q);
+        return s.exec(
+          () => [...document.querySelectorAll('.sendlog-item')].filter((e) => !e.hidden).length,
+        );
+      };
+      const asked = await count('dummy-walk');
+      const leaked = await count(SECRET);
+      // 1件目を開いて本文が出ることを見る
+      await count('');
+      await s.click('.sendlog-item summary');
+      const body = await s.exec(() => document.querySelector('.sendlog-body')?.textContent ?? '');
+      await shot('s9-sendlog');
+      if (!asked) throw new Error('質問の文字で見つからない');
+      if (leaked) throw new Error(`秘密を含む送信が ${leaked} 件`);
+      if (!body.includes('"messages"')) throw new Error('本文が出ない');
+      return `${rows} 件・質問の文字で ${asked} 件・秘密で 0 件`;
+    } finally {
+      await s.exec(() => document.querySelector('.dialog.sendlog')?.closest('.overlay')?.remove());
+    }
+  });
 }
 
 try {
-  if (AI) {
+  if (HIER) {
+    await start();
+    await s3oop();
+  } else if (AI) {
     // ファイルの一覧は起動時に読むので、除外の対象（隠しファイルでないもの）は起動前に置く
     writeFileSync(join(proj, 'secrets.yaml'), `token: ${SECRET}\n`);
     await start();

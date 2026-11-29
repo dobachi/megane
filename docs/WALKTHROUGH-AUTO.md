@@ -4,6 +4,7 @@
 本物の窓・設定・プロジェクトに触れずに自動で歩かせる手順。別の Linux の環境でも同じ手順で再現できる。
 
 - 判定するのは「操作が通ったか・その文言が出たか」まで。「画面だけで分かるか」は判定しない。スクリーンショットを人かレビューの AI が読む
+- 型階層（S-3）は、継承の多い題材（`tools/walk/fixture-oop`、Python と Java）を `make walk-hier` で別に歩く
 - AI を使うシナリオ（S-6〜S-9）は `make walk-ai` で別に歩く。OpenRouter に送信し、費用がかかる（1回およそ $0.1〜0.2。上限は OpenRouter 側で掛ける）。AI の答えは毎回変わるので、判定は答えの中身ではなく画面の動き（道具の行・出どころの印・知らせ・ピン・依頼文・送信ログ）で見る
 - 対応するのは Linux だけ。tauri-driver は macOS に対応しておらず、Windows では Edge の WebDriver を使う別の準備が要る（未整備）
 
@@ -13,7 +14,8 @@
 | --- | --- |
 | Xvfb | 画面の無い専用のディスプレイ（既定 `:97`）。デスクトップや WSLg に窓を出さない |
 | tauri-driver + WebKitWebDriver | アプリを起動し、W3C WebDriver でキー・クリックを送り、画面の文言（DOM）を読む |
-| xdotool | WebDriver で押せないものを押す。マウスのサイドボタン（戻る・進む）と、ネイティブの確認ダイアログ（GTK。保存・信頼・外部送信） |
+| xdotool | WebDriver で押せないものを押す。マウスのサイドボタン（戻る・進む）と、ネイティブの確認ダイアログ（GTK。保存・信頼・外部送信）。撮る前に窓を描き直させる |
+| ImageMagick（`import`） | スクリーンショット。Xvfb の窓を直接撮る（無ければ WebDriver で撮るが、静止した画面で詰まる） |
 | dbus-run-session | D-Bus のセッションを分ける。分けないと、画面から保存した API キーが本物の鍵ストアに入る |
 | `tools/walk/env.sh` | 隔離した作業場所を作り、上の部品を立てる・止める |
 | `tools/walk/wd.mjs` | 依存の無い最小の WebDriver クライアント（Node 22 の fetch だけ） |
@@ -44,18 +46,18 @@ Ubuntu 22.04 で確かめた。sudo が要るのは1つ目だけ。
 ```bash
 # WebDriver の本体・専用の画面・キー送信の道具
 sudo apt-get update
-sudo apt-get install -y webkit2gtk-driver xvfb xdotool
+sudo apt-get install -y webkit2gtk-driver xvfb xdotool imagemagick
 
 # Tauri の WebDriver 仲介役（~/.cargo/bin に入る）
 cargo install tauri-driver --locked
 
-# 確認（4行とも場所が出ればよい）
-command -v WebKitWebDriver tauri-driver Xvfb xdotool
+# 確認（5行とも場所が出ればよい）
+command -v WebKitWebDriver tauri-driver Xvfb xdotool import
 ```
 
 ほかに Megane のビルドに要るもの（`make doctor` で見る）と、Node 22 以上が要る。
 
-確かめた版: Ubuntu 22.04.5、webkit2gtk-driver 2.50.4、tauri-driver 2.2.0、xdotool 3.20160805.1、Node 22.18.0。
+確かめた版: Ubuntu 22.04.5、webkit2gtk-driver 2.50.4、tauri-driver 2.2.0、xdotool 3.20160805.1、ImageMagick 6.9.11、Node 22.18.0。
 
 ## 実行
 
@@ -78,6 +80,12 @@ make walk PROJECT=~/src/foo    # 別のプロジェクトを開く
 W=$(tools/walk/env.sh up ../tana)     # 作業場所のパスが出る
 node tools/walk/walk.mjs "$W"
 tools/walk/env.sh stop "$W"
+```
+
+型階層を継承の多い題材で:
+
+```bash
+make walk-hier                 # tools/walk/fixture-oop（Python と Java）を開いて S-3 を歩く
 ```
 
 AI を使うシナリオ:
@@ -112,6 +120,8 @@ make walk-ai                   # S-6〜S-9。キーは OPENROUTER_API_KEY か ~/
 | 1回目が落ちた後、次の実行がセッションを作れない | 前のセッションが残る | `webkitdriver.sh` で `--replace-on-new-session` を付ける |
 | 実行が固まる | ネイティブの確認ダイアログを WebDriver は押せない | `walk.mjs` の `answerDialog` が xdotool で押す。WebDriver の各呼び出しには 20 秒の上限を付け、固まりは失敗として出す |
 | `<select>` を選べない | WebDriver からネイティブの選択肢は操作できない | 値を変えて `change` を送る（人の操作とは違う、と報告に書く） |
+| スクリーンショットが時間切れになる。一度なると以後も撮れない | WebKitWebDriver の screenshot は次の描画を待つ。Xvfb では起動して間もなく X の窓への描画が止まり（DOM は更新され続ける）、待ち続ける | `import` で窓を直接撮る |
+| 撮れた画像が古い（起動直後の画面のまま） | 上と同じで、窓への描画が止まっている。マウス・キー・フォーカスのイベントでは戻らない。窓を隠して出し直すと真っ黒になる | 撮る前に窓の大きさを 1px 変えて戻す（`walk.mjs` の `shot`） |
 | マウスのサイドボタンを押せない | WebDriver に無い | xdotool で 8（戻る）・9（進む）を押す |
 | 隔離したのに鍵ストアが本物 | 鍵ストアは `HOME` ではなく D-Bus のセッションに付く | `dbus-run-session` で分ける |
 
@@ -125,4 +135,7 @@ make walk-ai                   # S-6〜S-9。キーは OPENROUTER_API_KEY か ~/
 | Rust の関数の呼び出し元に、JS の関数が混ざる（`in_path` の35件中17件）。深さ3で `find` のような短い名前を経由して広がる | 直した（v0.1.2。名前の一致を同じ言語の系統に限る。35件→18件） |
 | 親型・子型が空のとき、空だと分からない（S-3） | 直した（v0.1.2。「見つからなかった」と出す） |
 | 未確認のピンが選べない理由がツールチップにしか無い（S-8） | 直した（v0.1.2。行の中に出す） |
+| 送信ログを画面から見られない（S-9 の4） | 直した（v0.1.3。チャットの「送信ログ」か `v l`。文字で絞り込める） |
+| 総称型の基底（`Box[Shape]`・`Repo<Triangle>`・`impl<T> Trait for Wrap<T>`）を型階層で辿れない（`make walk-hier` の準備で発見） | 直した（v0.1.3。Python・Java・Rust・C++） |
+| スクリーンショットが古い画面のまま、または時間切れ。v0.1.2 までの `shots/` には古い画面が混ざっていた可能性がある | 直した（撮り方を変えた。上の落とし穴） |
 | 依頼文を作ると窓が下に伸び、コピー・保存のボタンが窓の外に出て押せない（S-8、`make walk-ai` で発見） | 直した（v0.1.2。窓の高さを画面に収め、中身をスクロールさせる） |

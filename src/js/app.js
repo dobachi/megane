@@ -20,6 +20,7 @@ import { createChat } from './features/chat.js';
 import { openSettings } from './features/settings.js';
 import { createPins } from './features/pins.js';
 import { openHandoff } from './features/handoff.js';
+import { openSendLog } from './features/sendlog.js';
 import { pinRange } from './core/pinview.js';
 import { highlightLang } from './core/langs.js';
 import { move, feedCount, MOTIONS } from './core/motions.js';
@@ -227,6 +228,7 @@ function showPane(which) {
         ensurePins().add(path, start, end);
       },
       openHandoff: showHandoff,
+      openSendLog: showSendLog,
     });
   }
 }
@@ -238,6 +240,10 @@ function pinHere() {
   const r = pinRange(at, editor.selection());
   showPane('pins');
   ensurePins().add(at.path, r.start, r.end);
+}
+
+function showSendLog() {
+  openSendLog({ invoke: state.invoke, status });
 }
 
 function showHandoff() {
@@ -653,6 +659,7 @@ const ACTIONS = {
   'view:settings': showSettings,
   'view:pins': () => showPane('pins'),
   'handoff:open': showHandoff,
+  'sendlog:open': showSendLog,
   'pin:add': pinHere,
   ...Object.fromEntries(MOTIONS.map((m) => [`move:${m}`, (count) => moveCursor(m, count)])),
   'copy:path': () => state.path && copy(state.path),
@@ -685,7 +692,7 @@ function onKeyDown(ev) {
     }
     return;
   }
-  if (document.querySelector('.dialog.settings, .dialog.handoff')) return;
+  if (document.querySelector('.dialog.settings, .dialog.handoff, .dialog.sendlog')) return;
   if (isModifierOnly(ev)) return; // 回数と二打鍵の途中を保つ
   const key = normalizeKey(ev);
   const mode = modeFor(ev.target, state.mode);
@@ -807,13 +814,14 @@ async function start() {
   if (hint?.open) {
     const [path, line] = hint.open.split(':');
     await openLocation({ path, line: Number(line) || 1, col: 1 });
-    if (hint.panel && !['chat', 'settings', 'pins', 'handoff'].includes(hint.panel))
+    if (hint.panel && !['chat', 'settings', 'pins', 'handoff', 'sendlog'].includes(hint.panel))
       await showHierarchy(hint.panel);
   }
   if (hint?.panel === 'chat') ACTIONS['ai:chat']();
   if (hint?.panel === 'settings') showSettings();
   if (hint?.panel === 'pins') showPane('pins');
   if (hint?.panel === 'handoff') showHandoff();
+  if (hint?.panel === 'sendlog') showSendLog();
   // 起動時間の計測（H-08）。計測時以外は Rust 側で何もしない
   invoke('mark_ready').catch(() => {});
 }

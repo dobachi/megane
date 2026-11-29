@@ -70,6 +70,7 @@ const PREFIXES = {
       s: { action: 'view:settings', label: '設定' },
       p: { action: 'view:pins', label: 'ピン一覧' },
       h: { action: 'handoff:open', label: '依頼文' },
+      l: { action: 'sendlog:open', label: '送信ログ' },
     },
   },
   y: {

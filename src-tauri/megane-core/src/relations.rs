@@ -473,6 +473,11 @@ pub fn call_hierarchy_tool(ctx: &Context, input: &Value) -> Result<Value, ToolEr
 }
 
 /// T-07 type_hierarchy: 入力は起点と `direction`（supertypes / subtypes）・`depth`・`min_confidence`。
+/// Rust の impl のシンボル名（`Wrap<T>` のように型の書き方のまま）から、型の名前だけを取る。
+fn impl_type_name(name: &str) -> &str {
+    name.split('<').next().unwrap_or(name).trim()
+}
+
 pub fn type_hierarchy_tool(ctx: &Context, input: &Value) -> Result<Value, ToolError> {
     let up = match input
         .get("direction")
@@ -516,7 +521,7 @@ pub fn type_hierarchy_tool(ctx: &Context, input: &Value) -> Result<Value, ToolEr
                     let owner = &f.symbols[b.class_id];
                     let same = (*p == path && owner.id == sym.id)
                         || (owner.kind == "impl"
-                            && owner.name == sym.name
+                            && impl_type_name(&owner.name) == sym.name
                             && family(p) == family(&path));
                     if !same {
                         continue;
@@ -554,7 +559,7 @@ pub fn type_hierarchy_tool(ctx: &Context, input: &Value) -> Result<Value, ToolEr
                     let owner = &f.symbols[b.class_id];
                     // Rust の impl は、実装している型の定義に置き換える（無ければ impl のまま）
                     let (op, os) = if owner.kind == "impl" {
-                        defs_named_in(&ws, &owner.name, TYPES, Some(fam))
+                        defs_named_in(&ws, impl_type_name(&owner.name), TYPES, Some(fam))
                             .into_iter()
                             .next()
                             .unwrap_or((p.as_str(), owner))
@@ -839,6 +844,47 @@ mod tests {
         assert_eq!(names(&down, "nodes"), vec!["Circle", "Shape"]);
         let up = type_hierarchy_tool(&ctx, &json!({"name": "Circle"})).unwrap();
         assert_eq!(names(&up, "nodes"), vec!["Circle", "Shape"]);
+    }
+
+    #[test]
+    fn generic_impls_and_bases_are_followed_both_ways() {
+        // 総称型の impl（impl<T> Shape for Wrap<T>）と、総称型の基底（Box[Shape]、Repo<Square>）
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        fs::write(
+            r.join("lib.rs"),
+            "trait Shape {}\nstruct Wrap<T>(T);\nimpl<T> Shape for Wrap<T> {}\n",
+        )
+        .unwrap();
+        fs::write(
+            r.join("shapes.py"),
+            "class Box(Generic[T]):\n    pass\n\nclass ShapeBox(Box[int]):\n    pass\n",
+        )
+        .unwrap();
+        fs::write(
+            r.join("Repo.java"),
+            "class Repo<T> {}\nclass SquareRepo extends Repo<Square> {}\n",
+        )
+        .unwrap();
+        let ctx = Context::new(r.to_path_buf());
+        let sub = |n: &str| {
+            names(
+                &type_hierarchy_tool(&ctx, &json!({"name": n, "direction": "subtypes"})).unwrap(),
+                "nodes",
+            )
+        };
+        let sup = |n: &str| {
+            names(
+                &type_hierarchy_tool(&ctx, &json!({"name": n})).unwrap(),
+                "nodes",
+            )
+        };
+        assert_eq!(sub("Shape"), vec!["Shape", "Wrap"]);
+        assert_eq!(sup("Wrap"), vec!["Shape", "Wrap"]);
+        assert_eq!(sub("Box"), vec!["Box", "ShapeBox"]);
+        assert_eq!(sup("ShapeBox"), vec!["Box", "ShapeBox"]);
+        assert_eq!(sub("Repo"), vec!["Repo", "SquareRepo"]);
+        assert_eq!(sup("SquareRepo"), vec!["Repo", "SquareRepo"]);
     }
 
     #[test]

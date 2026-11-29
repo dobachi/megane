@@ -165,6 +165,43 @@ pub fn prune_logs(dir: &Path, now_secs: u64) -> usize {
     n
 }
 
+/// このプロジェクトの送信記録を新しい順に最大 `limit` 件読む（S-9: 送った中身を画面で確かめる）。
+/// 壊れた行は飛ばす。別のプロジェクトの記録は返さない。
+pub fn read_logs(dir: &Path, project: &Path, limit: usize) -> Vec<Value> {
+    let Ok(rd) = std::fs::read_dir(dir) else {
+        return Vec::new();
+    };
+    let mut days: Vec<(u64, PathBuf)> = rd
+        .filter_map(Result::ok)
+        .filter_map(|e| {
+            let name = e.file_name().to_string_lossy().into_owned();
+            let day = name.strip_suffix(".jsonl")?.parse::<u64>().ok()?;
+            Some((day, e.path()))
+        })
+        .collect();
+    days.sort_by(|a, b| b.0.cmp(&a.0));
+    let want = project.display().to_string();
+    let mut out = Vec::new();
+    for (_, path) in days {
+        let Ok(text) = std::fs::read_to_string(&path) else {
+            continue;
+        };
+        for line in text.lines().rev() {
+            let Ok(v) = serde_json::from_str::<Value>(line) else {
+                continue;
+            };
+            if v.get("project").and_then(Value::as_str) != Some(want.as_str()) {
+                continue;
+            }
+            out.push(v);
+            if out.len() >= limit {
+                return out;
+            }
+        }
+    }
+    out
+}
+
 pub fn log_dir(app_data: &Path) -> PathBuf {
     app_data.join("sendlog")
 }
@@ -186,5 +223,24 @@ mod tests {
         assert_eq!(prune_logs(d.path(), 140 * day), 1);
         assert!(!d.path().join("100.jsonl").exists());
         assert!(d.path().join("140.jsonl").exists());
+    }
+
+    #[test]
+    fn logs_are_read_newest_first_for_this_project_only() {
+        let d = tempfile::tempdir().unwrap();
+        let day = 86_400;
+        let (a, b) = (Path::new("/a"), Path::new("/b"));
+        log_request(d.path(), a, &json!({"m": 1}), 100 * day).unwrap();
+        log_request(d.path(), b, &json!({"m": 2}), 100 * day + 1).unwrap();
+        log_request(d.path(), a, &json!({"m": 3}), 100 * day + 2).unwrap();
+        log_request(d.path(), a, &json!({"m": 4}), 102 * day).unwrap();
+        std::fs::write(d.path().join("101.jsonl"), "not json\n").unwrap();
+        let got: Vec<i64> = read_logs(d.path(), a, 10)
+            .iter()
+            .map(|v| v["request"]["m"].as_i64().unwrap())
+            .collect();
+        assert_eq!(got, vec![4, 3, 1]);
+        assert_eq!(read_logs(d.path(), a, 2).len(), 2);
+        assert!(read_logs(&d.path().join("none"), a, 5).is_empty());
     }
 }

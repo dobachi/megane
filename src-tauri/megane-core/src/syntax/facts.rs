@@ -70,18 +70,28 @@ const JS_CALLS: &str = r#"
 const PY_BASES: &str = r#"
 (class_definition name: (identifier) @class superclasses: (argument_list (identifier) @base))
 (class_definition name: (identifier) @class superclasses: (argument_list (attribute attribute: (identifier) @base)))
+(class_definition name: (identifier) @class superclasses: (argument_list (subscript value: (identifier) @base)))
+(class_definition name: (identifier) @class superclasses: (argument_list (subscript value: (attribute attribute: (identifier) @base))))
 "#;
 const JAVA_BASES: &str = r#"
 (class_declaration name: (identifier) @class superclass: (superclass (type_identifier) @base))
+(class_declaration name: (identifier) @class superclass: (superclass (generic_type (type_identifier) @base)))
 (class_declaration name: (identifier) @class interfaces: (super_interfaces (type_list (type_identifier) @base)))
+(class_declaration name: (identifier) @class interfaces: (super_interfaces (type_list (generic_type (type_identifier) @base))))
 (interface_declaration name: (identifier) @class (extends_interfaces (type_list (type_identifier) @base)))
+(interface_declaration name: (identifier) @class (extends_interfaces (type_list (generic_type (type_identifier) @base))))
 "#;
 const CPP_BASES: &str = r#"
 (class_specifier name: (type_identifier) @class (base_class_clause (type_identifier) @base))
+(class_specifier name: (type_identifier) @class (base_class_clause (template_type name: (type_identifier) @base)))
 (struct_specifier name: (type_identifier) @class (base_class_clause (type_identifier) @base))
+(struct_specifier name: (type_identifier) @class (base_class_clause (template_type name: (type_identifier) @base)))
 "#;
 const RUST_BASES: &str = r#"
 (impl_item trait: (type_identifier) @base type: (type_identifier) @class)
+(impl_item trait: (generic_type type: (type_identifier) @base) type: (type_identifier) @class)
+(impl_item trait: (type_identifier) @base type: (generic_type type: (type_identifier) @class))
+(impl_item trait: (generic_type type: (type_identifier) @base) type: (generic_type type: (type_identifier) @class))
 (trait_item name: (type_identifier) @class bounds: (trait_bounds (type_identifier) @base))
 "#;
 
@@ -270,6 +280,43 @@ mod tests {
 
     fn c(n: &str, caller: Option<&str>, member: bool) -> (String, Option<String>, bool) {
         (n.into(), caller.map(String::from), member)
+    }
+
+    #[test]
+    fn generic_bases_are_found_by_their_type_name() {
+        // 総称型の基底（Box[Shape]、Repo<Square>、Comparable<Square>）も名前で拾う
+        let py = "class ShapeBox(Box[Shape], typing.Generic[T]):\n    pass\n";
+        assert_eq!(
+            bases("python", py),
+            vec![
+                ("ShapeBox".into(), "Box".into()),
+                ("ShapeBox".into(), "Generic".into())
+            ]
+        );
+        let java = "class SquareRepo extends Repo<Square> implements Comparable<Square>, Named {}\ninterface Named extends Holder<Shape> {}\n";
+        assert_eq!(
+            bases("java", java),
+            vec![
+                ("SquareRepo".into(), "Repo".into()),
+                ("SquareRepo".into(), "Comparable".into()),
+                ("SquareRepo".into(), "Named".into()),
+                ("Named".into(), "Holder".into())
+            ]
+        );
+
+        assert_eq!(
+            bases("rust", "impl From<u8> for Id {}\nimpl<T> Default for Wrap<T> {}\nimpl<T> From<T> for Cell<T> {}\n"),
+            vec![
+                ("Id".into(), "From".into()),
+                // impl のシンボル名は型の書き方のまま（型階層は <…> を外して比べる）
+                ("Wrap<T>".into(), "Default".into()),
+                ("Cell<T>".into(), "From".into())
+            ]
+        );
+        assert_eq!(
+            bases("cpp", "class V : public Vec<int>, Named {};\n"),
+            vec![("V".into(), "Vec".into()), ("V".into(), "Named".into())]
+        );
     }
 
     #[test]

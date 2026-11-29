@@ -20,6 +20,7 @@ export function createChat({
   status,
   addPin,
   openHandoff,
+  openSendLog,
 }) {
   const d = document;
   const log = el(d, 'div', { class: 'chat-log' });
@@ -33,12 +34,16 @@ export function createChat({
   const handoff = el(d, 'button', {}, ['依頼文']);
   handoff.title = '開発用 AI への依頼文を作る（v h）';
   handoff.addEventListener('click', () => openHandoff());
+  const sendlog = el(d, 'button', {}, ['送信ログ']);
+  sendlog.title = 'OpenRouter に送った中身を見る（v l）';
+  sendlog.addEventListener('click', () => openSendLog?.());
   const meta = el(d, 'span', { class: 'muted chat-meta' });
   const head = el(d, 'div', { class: 'chat-head' }, [
     el(d, 'span', { class: 'panel-title' }, ['AI と相談']),
     meta,
     model,
     handoff,
+    sendlog,
     reset,
   ]);
   const foot = el(d, 'div', { class: 'chat-foot' }, [input, send]);
