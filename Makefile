@@ -33,6 +33,7 @@ doctor:
 
 setup: doctor
 	npm install
+	npm run build:frontend
 	cd src-tauri && cargo build --workspace
 
 dev:
