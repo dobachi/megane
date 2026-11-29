@@ -325,12 +325,12 @@ function shortLoc(loc) {
   return parts.length > 2 ? `…/${parts.slice(-2).join('/')}` : loc;
 }
 
-function rowItem({ name, loc, badge, sem, ctx, depth = 0, onClick }) {
+function rowItem({ name, loc, badge, sem, ctx, depth = 0, onClick, cls = '' }) {
   const children = [el(document, 'span', { class: 'name' }, [name])];
   if (loc) children.push(el(document, 'span', { class: 'loc' }, [shortLoc(loc)]));
   if (ctx) children.push(el(document, 'span', { class: 'ctx' }, [ctx]));
   if (badge) children.push(el(document, 'span', { class: sem ? 'badge sem' : 'badge' }, [badge]));
-  const li = el(document, 'li', {}, children);
+  const li = el(document, 'li', cls ? { class: cls } : {}, children);
   li.style.paddingLeft = `${8 + depth * 16}px`;
   if (loc) li.title = loc;
   if (onClick) li.addEventListener('click', onClick);
@@ -380,11 +380,13 @@ async function showHierarchy(direction) {
         badge: r.badge,
         sem: r.badge === '意味解析',
         depth: r.depth,
+        cls: r.kind === 'site' ? 'site' : '',
         onClick: r.path ? () => openLocation({ path: r.path, line: r.line, col: r.col }) : null,
       }),
     ),
     hierarchyNote({
-      rows: rows.length,
+      // 呼んでいる場所の行（↳ 行 N）は数えない
+      rows: rows.filter((r) => r.kind !== 'site').length,
       direction,
       droppedOutside: minConfidence > 0,
       omitted: g.omitted ?? 0,

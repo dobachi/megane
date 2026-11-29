@@ -350,6 +350,24 @@ async function s2() {
     return `${rows.length} 件`;
   });
   await shot('s2-incoming');
+  await check('呼び出し元の行を押すと、関数の頭ではなく呼んでいる行へ跳ぶ', async () => {
+    const name = await s.exec(() => {
+      const li = [...document.querySelectorAll('#panel-list li')].find((e) =>
+        e.querySelector('.name')?.innerText.startsWith('candidates'),
+      );
+      li?.setAttribute('data-walk', 'c');
+      return li?.querySelector('.name')?.innerText ?? null;
+    });
+    if (!name) throw new Error('candidates の行が無い');
+    await s.click('[data-walk="c"]');
+    await s.sleep(600);
+    const w = await where();
+    const text = readFileSync(join(proj, w.file), 'utf8').split('\n')[w.line - 1] ?? '';
+    if (!text.includes('in_path(')) throw new Error(`${w.file}:${w.line} は「${text.trim()}」`);
+    // 元の位置（in_path の定義）に戻しておく
+    await openBySymbol('in_path');
+    return `「${name}」→ ${w.file}:${w.line}「${text.trim()}」`;
+  });
   await check('g o で呼び出し先が出る', async () => {
     await s.keys('go');
     await s.sleep(1000);

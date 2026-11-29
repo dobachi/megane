@@ -201,6 +201,39 @@ describe('hierarchy', () => {
   it('行数の上限で打ち切る', () => {
     expect(graphToRows(graph, 'incoming', 2)).toHaveLength(2);
   });
+  it('呼び出し元は、関数の頭ではなく呼んでいる行へ跳ぶ。複数あれば行ごとに並べる', () => {
+    const site = (line, col) => ({ path: 'b.py', range: { start: { line, col } } });
+    const g = {
+      root: 'a.py#1:1',
+      nodes: [node('a.py#1:1', 'target', 1), node('b.py#3:1', 'caller', 3)],
+      edges: [
+        {
+          from: 'b.py#3:1',
+          to: 'a.py#1:1',
+          precision: 'syntactic',
+          confidence: 0.9,
+          sites: [site(7, 5), site(12, 9)],
+        },
+      ],
+    };
+    const rows = graphToRows(g, 'incoming');
+    expect(rows.map((r) => `${r.depth}:${r.name}:${r.location}`)).toEqual([
+      '0:target:a.py:1',
+      '1:caller（2 箇所）:b.py:7',
+      '2:↳ 行 7:b.py:7',
+      '2:↳ 行 12:b.py:12',
+    ]);
+    expect(rows[1]).toMatchObject({ path: 'b.py', line: 7, col: 5 });
+    expect(rows[3]).toMatchObject({ path: 'b.py', line: 12, col: 9, kind: 'site' });
+    // 1か所だけなら行は足さず、その行へ跳ぶ
+    g.edges[0].sites = [site(7, 5)];
+    const one = graphToRows(g, 'incoming');
+    expect(one.map((r) => r.name)).toEqual(['target', 'caller']);
+    expect(one[1]).toMatchObject({ line: 7, col: 5, location: 'b.py:7' });
+    // 呼び出し先は、今までどおり定義へ跳ぶ
+    const out = graphToRows({ ...g, root: 'b.py#3:1', edges: [{ ...g.edges[0] }] }, 'outgoing');
+    expect(out[1]).toMatchObject({ name: 'target', line: 1, location: 'a.py:1' });
+  });
 });
 
 describe('hierarchyNote', () => {

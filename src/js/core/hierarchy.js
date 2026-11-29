@@ -19,7 +19,16 @@ export function precisionLabel(edge) {
   return `構文推定 ${pct}%`;
 }
 
+/** 辺が持つ「呼んでいる場所」を {path, line, col} に（壊れたものは除く）。 */
+function sitesOf(edge) {
+  return (edge?.sites ?? [])
+    .filter((x) => x?.path && x?.range?.start)
+    .map((x) => ({ path: x.path, line: x.range.start.line, col: x.range.start.col }));
+}
+
 /**
+ * 呼び出し元（incoming）の行は、関数の頭ではなく呼んでいる行へ跳ぶ。1つの関数の中で何度も呼んでいれば、
+ * 「（N 箇所）」と添え、すぐ下にそれぞれの行を並べる。呼び出し先・型の階層は、定義へ跳ぶ。
  * @param {{root: string|null, nodes: object[], edges: object[]}} graph
  * @param {'incoming'|'outgoing'|'supertypes'|'subtypes'} direction
  * @param {number} [maxRows]
@@ -43,21 +52,47 @@ export function graphToRows(graph, direction, maxRows = 500) {
     if (rows.length >= maxRows) return;
     const node = nodes.get(id) ?? { id, name: id, kind: 'unresolved' };
     const cycle = ancestors.has(id);
-    rows.push({
-      key,
-      id,
-      name: node.name,
-      kind: node.kind,
+    const sites = direction === 'incoming' ? sitesOf(edge) : [];
+    const at = sites[0] ?? {
       path: node.path ?? null,
       line: node.name_range?.start.line ?? null,
       col: node.name_range?.start.col ?? null,
-      location: locationText(node),
+    };
+    rows.push({
+      key,
+      id,
+      name: sites.length > 1 ? `${node.name}（${sites.length} 箇所）` : node.name,
+      kind: node.kind,
+      path: at.path,
+      line: at.line,
+      col: at.col,
+      location: sites[0] ? `${at.path}:${at.line}` : locationText(node),
       depth,
       badge: precisionLabel(edge),
       confidence: edge?.confidence ?? null,
       reason: edge?.reason ?? null,
       cycle,
     });
+    if (sites.length > 1) {
+      for (const [i, x] of sites.entries()) {
+        if (rows.length >= maxRows) return;
+        rows.push({
+          key: `${key}#${i}`,
+          id,
+          name: `↳ 行 ${x.line}`,
+          kind: 'site',
+          path: x.path,
+          line: x.line,
+          col: x.col,
+          location: `${x.path}:${x.line}`,
+          depth: depth + 1,
+          badge: '',
+          confidence: null,
+          reason: null,
+          cycle: false,
+        });
+      }
+    }
     if (cycle) return;
     const next = new Set(ancestors).add(id);
     for (const c of children.get(id) ?? []) walk(c.id, c.edge, depth + 1, next, `${key}/${c.id}`);
