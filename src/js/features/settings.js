@@ -2,13 +2,21 @@
 
 import { el } from '../core/dom.js';
 import { themeLabel } from '../core/theme.js';
-import { cursorLabel, CURSOR_STYLES, LIMIT_FIELDS, parseLimit } from '../core/prefs.js';
+import {
+  cursorLabel,
+  CURSOR_STYLES,
+  LIMIT_FIELDS,
+  parseLimit,
+  ZOOM_STEPS,
+  zoomLabel,
+} from '../core/prefs.js';
 
 /**
- * @param {{invoke: Function, get: () => {theme: string, cursor: string, keyguide: boolean},
- *   setTheme: Function, setCursor: Function, setKeyguide: Function, status: Function}} deps
+ * @param {{invoke: Function, get: () => {theme: string, cursor: string, keyguide: boolean, zoom: number},
+ *   setTheme: Function, setCursor: Function, setKeyguide: Function, setZoom: Function,
+ *   status: Function}} deps
  */
-export function openSettings({ invoke, get, setTheme, setCursor, setKeyguide, status }) {
+export function openSettings({ invoke, get, setTheme, setCursor, setKeyguide, setZoom, status }) {
   const d = document;
   const cur = get();
   const close = () => back.remove();
@@ -43,6 +51,12 @@ export function openSettings({ invoke, get, setTheme, setCursor, setKeyguide, st
     cur.cursor,
     'カーソル移動',
     setCursor,
+  );
+  const zoom = select(
+    ZOOM_STEPS.map((z) => [String(z), zoomLabel(z)]),
+    String(cur.zoom ?? 1),
+    '文字の大きさ',
+    (v) => setZoom(Number(v)),
   );
   const guide = el(d, 'input', {});
   guide.type = 'checkbox';
@@ -91,6 +105,7 @@ export function openSettings({ invoke, get, setTheme, setCursor, setKeyguide, st
       cursor,
       'Vim 風: 閲覧モードで h j k l・w b・0 ^ $・gg G・{ }・%・Ctrl+D/U（回数つき）。i でも編集',
     ),
+    row('文字の大きさ', zoom, 'Ctrl++ / Ctrl+- / Ctrl+0、Ctrl+ホイールでも変えられる'),
     row('キーガイド', guide),
     el(d, 'div', { class: 'settings-section' }, ['AI の上限（超えたらそこで止めて答えさせる）']),
     ...limitRows,

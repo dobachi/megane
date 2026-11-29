@@ -3,6 +3,8 @@
 
 import { el } from '../core/dom.js';
 import { segment, sourceList, provenanceLabel, usageText, pickModel } from '../core/citeview.js';
+import { markCitations } from '../core/markdown.js';
+import { renderMarkdown } from './mdview.js';
 
 const MODEL_KEY = 'megane.model';
 const PREFERRED = [
@@ -153,11 +155,9 @@ export function createChat({
 
   function renderAnswer(r) {
     const body = current.body;
-    body.replaceChildren(
-      ...segment(r.answer, r.citations).map((p) =>
-        p.kind === 'text' ? d.createTextNode(p.text) : citeButton(p.citation),
-      ),
-    );
+    // Markdown として描く。引用は目印に置き換えてから解析し、描くときに引用ボタンへ戻す
+    const { text, cites } = markCitations(segment(r.answer, r.citations));
+    body.replaceChildren(...renderMarkdown(d, text, { cites, citeNode: citeButton }));
     const sources = sourceList(r.citations);
     if (sources.length) {
       current.box.append(
@@ -184,7 +184,7 @@ export function createChat({
     const body = el(d, 'div', { class: 'answer' });
     const box = el(d, 'div', { class: 'msg ai' }, [tools, body]);
     log.append(box);
-    current = { box, body, tools };
+    current = { box, body, tools, raw: '' };
     input.value = '';
     setBusy(true);
     scroll();
@@ -199,7 +199,11 @@ export function createChat({
   listen('ai-event', (ev) => {
     if (!current) return;
     const e = ev.payload;
-    if (e.type === 'text') current.body.append(d.createTextNode(e.delta));
+    if (e.type === 'text') {
+      // 応答の途中も Markdown で描く（引用ボタンは応答の終わりに付く）
+      current.raw += e.delta;
+      current.body.replaceChildren(...renderMarkdown(d, current.raw));
+    }
     if (e.type === 'tool_start')
       current.tools.append(
         el(d, 'li', { class: 'running' }, [`▸ ${e.name} ${JSON.stringify(e.arguments)}`]),

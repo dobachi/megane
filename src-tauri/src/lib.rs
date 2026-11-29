@@ -198,6 +198,21 @@ fn app_data(state: &AppState) -> Result<PathBuf, ToolError> {
         .ok_or_else(|| ToolError::new("internal", "アプリのデータ領域が無い"))
 }
 
+/// 文字の大きさ（画面全体の拡大率）。JS には webview の権限を渡さず、ここで範囲を確かめて変える（D-26）。
+#[tauri::command]
+fn set_zoom(window: tauri::WebviewWindow, scale: f64) -> Result<(), ToolError> {
+    if !zoom_in_range(scale) {
+        return Err(ToolError::invalid_input("拡大率は 0.5〜3.0"));
+    }
+    window
+        .set_zoom(scale)
+        .map_err(|e| ToolError::new("internal", e.to_string()))
+}
+
+fn zoom_in_range(scale: f64) -> bool {
+    (0.5..=3.0).contains(&scale)
+}
+
 /// このプロジェクトで OpenRouter に送った記録（新しい順）。送った本文そのままを返す（S-9）。
 #[tauri::command]
 fn ai_send_log(state: State<'_, AppState>) -> Result<Vec<Value>, ToolError> {
@@ -664,6 +679,7 @@ pub fn run() {
             ai_models,
             ai_reset,
             ai_send_log,
+            set_zoom,
             pins_list,
             pin_add,
             pin_update,
@@ -688,6 +704,13 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn zoom_is_limited_to_a_readable_range() {
+        assert!(zoom_in_range(1.0) && zoom_in_range(0.5) && zoom_in_range(3.0));
+        assert!(!zoom_in_range(0.49) && !zoom_in_range(3.01));
+        assert!(!zoom_in_range(f64::NAN));
+    }
 
     #[test]
     fn arg_wins_over_env_and_cwd() {

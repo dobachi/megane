@@ -67,6 +67,9 @@ const JS: &str = r#"
 (generator_function_declaration name: (identifier) @name) @def.function
 (method_definition name: (property_identifier) @name) @def.method
 (variable_declarator name: (identifier) @name value: [(arrow_function) (function_expression)]) @def.function
+(pair key: (property_identifier) @name value: [(arrow_function) (function_expression)]) @def.method
+(field_definition property: (property_identifier) @name value: [(arrow_function) (function_expression)]) @def.method
+(assignment_expression left: (member_expression property: (property_identifier) @name) right: [(arrow_function) (function_expression)]) @def.function
 "#;
 
 const TS: &str = r#"
@@ -80,6 +83,9 @@ const TS: &str = r#"
 (method_signature name: (property_identifier) @name) @def.method
 (abstract_method_signature name: (property_identifier) @name) @def.method
 (variable_declarator name: (identifier) @name value: [(arrow_function) (function_expression)]) @def.function
+(pair key: (property_identifier) @name value: [(arrow_function) (function_expression)]) @def.method
+(public_field_definition name: (property_identifier) @name value: [(arrow_function) (function_expression)]) @def.method
+(assignment_expression left: (member_expression property: (property_identifier) @name) right: [(arrow_function) (function_expression)]) @def.function
 (internal_module name: (identifier) @name) @def.namespace
 "#;
 
@@ -320,6 +326,34 @@ mod tests {
                 ("pick".into(), "function", 0),
             ]
         );
+    }
+
+    #[test]
+    fn js_functions_held_in_properties_fields_and_assignments() {
+        // オブジェクトのプロパティ・クラスのフィールド・代入で持つ関数も、関数として拾う
+        let src = "const api = {\n  focus: () => view.focus(),\n  open(t) {},\n  save: function () {},\n  n: 1,\n};\nclass C {\n  handle = () => {};\n}\nmodule.exports.run = function () {};\nobj.stop = () => {};\n";
+        let got = summary("javascript", src);
+        for want in [
+            s("focus", "method", 0),
+            s("open", "method", 0),
+            s("save", "method", 0),
+            s("C", "class", 0),
+            s("handle", "method", 1),
+            s("run", "function", 0),
+            s("stop", "function", 0),
+        ] {
+            assert!(got.contains(&want), "{want:?} が無い: {got:?}");
+        }
+        assert!(
+            !got.iter().any(|x| x.0 == "n"),
+            "値のプロパティは拾わない: {got:?}"
+        );
+        let ts = summary(
+            "typescript",
+            "class D {\n  private onKey = (e: KeyboardEvent) => {};\n}\nconst o = { go: (x: number) => x };\n",
+        );
+        assert!(ts.contains(&s("onKey", "method", 1)), "{ts:?}");
+        assert!(ts.contains(&s("go", "method", 0)), "{ts:?}");
     }
 
     #[test]

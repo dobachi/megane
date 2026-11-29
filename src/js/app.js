@@ -24,7 +24,15 @@ import { openSendLog } from './features/sendlog.js';
 import { pinRange } from './core/pinview.js';
 import { highlightLang } from './core/langs.js';
 import { move, feedCount, MOTIONS } from './core/motions.js';
-import { loadCursor, storeCursor, cursorLabel } from './core/prefs.js';
+import {
+  loadCursor,
+  storeCursor,
+  cursorLabel,
+  loadZoom,
+  storeZoom,
+  stepZoom,
+  zoomLabel,
+} from './core/prefs.js';
 
 const $ = (id) => document.getElementById(id);
 const KEYGUIDE_KEY = 'megane.keyguide';
@@ -40,6 +48,7 @@ const state = {
   theme: 'system',
   keyguide: true,
   cursor: 'standard',
+  zoom: 1,
   count: '',
   goal: null,
   history: createHistory(),
@@ -556,6 +565,18 @@ function setCursorStyle(style) {
   status(`カーソル移動: ${cursorLabel(style)}`);
 }
 
+/** 文字の大きさ（画面全体の拡大率）。Rust 側で webview のズームを変える。 */
+async function setZoom(z, { quiet = false } = {}) {
+  try {
+    await state.invoke('set_zoom', { scale: z });
+  } catch (e) {
+    return status(`文字の大きさを変えられない: ${e?.message ?? e}`, true);
+  }
+  state.zoom = z;
+  storeZoom(z, localStorage);
+  if (!quiet) status(`文字の大きさ: ${zoomLabel(z)}（Ctrl++ / Ctrl+- / Ctrl+0）`);
+}
+
 function setKeyguide(on) {
   state.keyguide = on;
   try {
@@ -569,9 +590,15 @@ function setKeyguide(on) {
 function showSettings() {
   openSettings({
     invoke: state.invoke,
-    get: () => ({ theme: state.theme, cursor: state.cursor, keyguide: state.keyguide }),
+    get: () => ({
+      theme: state.theme,
+      cursor: state.cursor,
+      keyguide: state.keyguide,
+      zoom: state.zoom,
+    }),
     setTheme,
     setCursor: setCursorStyle,
+    setZoom: (z) => setZoom(z),
     setKeyguide,
     status,
   });
@@ -660,6 +687,9 @@ const ACTIONS = {
   'view:pins': () => showPane('pins'),
   'handoff:open': showHandoff,
   'sendlog:open': showSendLog,
+  'zoom:in': () => setZoom(stepZoom(state.zoom, 1)),
+  'zoom:out': () => setZoom(stepZoom(state.zoom, -1)),
+  'zoom:reset': () => setZoom(stepZoom(state.zoom, 0)),
   'pin:add': pinHere,
   ...Object.fromEntries(MOTIONS.map((m) => [`move:${m}`, (count) => moveCursor(m, count)])),
   'copy:path': () => state.path && copy(state.path),
@@ -742,6 +772,8 @@ async function start() {
   try {
     state.keyguide = localStorage.getItem(KEYGUIDE_KEY) !== 'off';
     state.cursor = loadCursor(localStorage);
+    state.zoom = loadZoom(localStorage);
+    if (state.zoom !== 1) setZoom(state.zoom, { quiet: true });
   } catch {
     state.keyguide = true;
   }
@@ -756,6 +788,19 @@ async function start() {
   });
 
   window.addEventListener('keydown', onKeyDown, true);
+  // Ctrl+ホイールで文字の大きさ（続けて回したときに刻みを飛ばさないよう、間を空ける）
+  let wheelAt = 0;
+  window.addEventListener(
+    'wheel',
+    (e) => {
+      if (!(e.ctrlKey || e.metaKey)) return;
+      e.preventDefault();
+      if (Date.now() - wheelAt < 120 || e.deltaY === 0) return;
+      wheelAt = Date.now();
+      ACTIONS[e.deltaY < 0 ? 'zoom:in' : 'zoom:out']();
+    },
+    { passive: false },
+  );
   $('overlay-input').addEventListener('input', (e) => overlayOnInput?.(e.target.value));
   $('overlay').addEventListener('click', (e) => e.target === $('overlay') && closeOverlay());
   $('search-open').addEventListener('click', symbolSearch);

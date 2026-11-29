@@ -48,6 +48,18 @@ fn node_json(path: &str, s: &Symbol) -> Value {
     })
 }
 
+/// ファイルの直下（どの関数の中でもない場所）を呼び出し元として表す節。位置は最初に見つけた呼び出し。
+fn top_level_node(path: &str, at: crate::syntax::pos::Range) -> Value {
+    json!({
+        "id": format!("top:{path}"),
+        "name": "（ファイルの直下）",
+        "kind": "top_level",
+        "path": path,
+        "range": at,
+        "name_range": at,
+    })
+}
+
 fn unresolved_node(name: &str) -> Value {
     json!({ "id": format!("unresolved:{name}"), "name": name, "kind": "unresolved" })
 }
@@ -411,19 +423,22 @@ pub fn call_hierarchy_tool(ctx: &Context, input: &Value) -> Result<Value, ToolEr
                     if !rels.contains(&rel) || conf < min_conf {
                         continue;
                     }
-                    let Some(cid) = call.caller else { continue };
+                    let site = json!({ "path": p, "range": call.range });
+                    // 関数の外（名前の無い関数の中・ファイルの直下）の呼び出しは、ファイルの直下の節にまとめる。
+                    // 落とすと「呼び出し元は無い」と見え、しかも漏れなし（complete）と報告してしまう
+                    let Some(cid) = call.caller else {
+                        let id = format!("top:{p}");
+                        if g.add_node(id.clone(), top_level_node(p, call.range)) {
+                            g.add_edge(&id, &here, site, conf, reason(call.member, k));
+                        }
+                        continue;
+                    };
                     let caller = &f.symbols[cid];
                     let id = symbol_id(p, caller);
                     if !g.add_node(id.clone(), node_json(p, caller)) {
                         continue;
                     }
-                    g.add_edge(
-                        &id,
-                        &here,
-                        json!({ "path": p, "range": call.range }),
-                        conf,
-                        reason(call.member, k),
-                    );
+                    g.add_edge(&id, &here, site, conf, reason(call.member, k));
                     if seen.insert(id) {
                         next.push((p.clone(), caller.clone()));
                     }
@@ -885,6 +900,47 @@ mod tests {
         assert_eq!(sup("ShapeBox"), vec!["Box", "ShapeBox"]);
         assert_eq!(sub("Repo"), vec!["Repo", "SquareRepo"]);
         assert_eq!(sup("SquareRepo"), vec!["Repo", "SquareRepo"]);
+    }
+
+    #[test]
+    fn calls_outside_any_function_appear_as_the_file_top_level() {
+        // 関数の外の呼び出し（名前の無い関数の中・ファイルの直下）も、呼び出し元から落とさない
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        fs::write(
+            r.join("app.js"),
+            "function setZoom(z) {}\nconst ACTIONS = {\n  'zoom:in': () => setZoom(2),\n};\nfunction start() { setZoom(1); }\nsetZoom(3);\n",
+        )
+        .unwrap();
+        fs::write(
+            r.join("main.py"),
+            "def main():\n    pass\n\nif __name__ == '__main__':\n    main()\n",
+        )
+        .unwrap();
+        let ctx = Context::new(r.to_path_buf());
+        let v = call_hierarchy_tool(&ctx, &json!({"name": "setZoom"})).unwrap();
+        assert_eq!(
+            names(&v, "nodes"),
+            vec!["setZoom", "start", "（ファイルの直下）"]
+        );
+        // ファイルの直下の2か所は1つの節・1つの辺にまとめ、呼んだ場所を sites に2つ持つ
+        let top = v["edges"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|e| e["from"] == "top:app.js")
+            .unwrap();
+        assert_eq!(top["sites"].as_array().unwrap().len(), 2);
+        let node = v["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|n| n["id"] == "top:app.js")
+            .unwrap();
+        assert_eq!(node["path"], "app.js");
+        assert_eq!(node["name_range"]["start"]["line"], 3);
+        let py = call_hierarchy_tool(&ctx, &json!({"name": "main"})).unwrap();
+        assert_eq!(names(&py, "nodes"), vec!["main", "（ファイルの直下）"]);
     }
 
     #[test]

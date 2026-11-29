@@ -13,6 +13,14 @@ const CHORDS = {
   'Ctrl+s': { action: 'file:save', label: '保存', modes: ['edit'] },
   Escape: { action: 'mode:read', label: '閲覧モードへ', modes: ['edit'] },
   F1: { action: 'help:open', label: 'ヘルプ' },
+  'Ctrl++': { action: 'zoom:in', label: '文字を大きく' },
+  'Ctrl+-': { action: 'zoom:out', label: '文字を小さく' },
+  'Ctrl+0': { action: 'zoom:reset', label: '文字の大きさを戻す' },
+  // 配列によって + の出方が違う（US は Ctrl+=、日本語配列は Ctrl+Shift+; が Ctrl+Shift++）。ヘルプには出さない
+  'Ctrl+=': { action: 'zoom:in', label: '文字を大きく', alias: true },
+  'Ctrl+Shift++': { action: 'zoom:in', label: '文字を大きく', alias: true },
+  'Ctrl+Shift+=': { action: 'zoom:in', label: '文字を大きく', alias: true },
+  'Ctrl+;': { action: 'zoom:in', label: '文字を大きく', alias: true },
 };
 
 /** 閲覧モードの1打のキー。 */
@@ -205,7 +213,9 @@ export function keyGuide({ mode, pending, cursor = 'standard' }) {
 
 /** ヘルプ画面の一覧（すべての割り当て）。 */
 export function helpSections() {
-  const chords = Object.entries(CHORDS).map(([k, v]) => ({ key: k, label: v.label }));
+  const chords = Object.entries(CHORDS)
+    .filter(([, v]) => !v.alias)
+    .map(([k, v]) => ({ key: k, label: v.label }));
   const singles = Object.entries(SINGLES).map(([k, v]) => ({ key: k, label: v.label }));
   const prefixes = Object.entries(PREFIXES).map(([leader, p]) => ({
     title: `${leader} … ${p.title}`,

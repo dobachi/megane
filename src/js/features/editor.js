@@ -86,7 +86,9 @@ export function createEditor(parent, { onCursor } = {}) {
     syntaxHighlighting(megaHighlighter),
     keymap.of([...defaultKeymap, ...historyKeymap, ...searchKeymap]),
     lang.of([]),
-    ro.of([EditorState.readOnly.of(readOnly), EditorView.editable.of(!readOnly)]),
+    // 閲覧モードは書き換えだけを禁じる（readOnly）。editable を切ると本文にフォーカスが入らず、
+    // 矢印キー・PageUp/Down・Home/End でカーソルが動かない（標準の設定でキーで読み進められない）
+    ro.of(EditorState.readOnly.of(readOnly)),
     EditorView.updateListener.of((u) => {
       if (u.selectionSet || u.docChanged) onCursor?.(api.cursor(), api.isDirty());
     }),
@@ -112,9 +114,7 @@ export function createEditor(parent, { onCursor } = {}) {
     },
     setReadOnly(value) {
       readOnly = value;
-      view.dispatch({
-        effects: ro.reconfigure([EditorState.readOnly.of(value), EditorView.editable.of(!value)]),
-      });
+      view.dispatch({ effects: ro.reconfigure(EditorState.readOnly.of(value)) });
     },
     goto(line, col = 1) {
       const doc = view.state.doc;

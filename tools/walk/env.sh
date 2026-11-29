@@ -55,6 +55,34 @@ stop_group() {
   echo "· $name を止めた（グループ $pg）"
 }
 
+# 開くプロジェクトを写す。git の管理下なら、管理しているファイルと、無視していない新しいファイル
+# （と、プロジェクトの根なら .git）だけを写す。target や node_modules まで写すと、tana では 1 回で
+# 40GB になり、作業場所を残すうちにディスクを使い切った。git の外は丸ごと写すが、大きすぎれば止める
+copy_project() {
+  local src="$1" dst="$2"
+  mkdir -p -- "$dst"
+  if git -C "$src" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+    git -C "$src" ls-files -z --cached --others --exclude-standard |
+      while IFS= read -r -d '' f; do
+        # 消したがまだコミットしていないファイルは飛ばす
+        if [ -e "$src/$f" ] || [ -L "$src/$f" ]; then
+          (cd -- "$src" && cp -rP --parents -- "$f" "$dst")
+        fi
+      done
+    if [ "$(git -C "$src" rev-parse --show-toplevel)" = "$(cd -- "$src" && pwd -P)" ]; then
+      cp -r -- "$src/.git" "$dst/.git"
+    fi
+  else
+    local kb
+    kb="$(du -sk -- "$src" | cut -f1)"
+    if [ "$kb" -gt 1048576 ]; then
+      echo "✗ git の管理下に無く、1GB を超える（$((kb / 1024))MB）。写さずに止める: $src" >&2
+      return 1
+    fi
+    cp -r -- "$src/." "$dst"
+  fi
+}
+
 case "$cmd" in
 up)
   src="${2:?開くプロジェクトのパスを渡す}"
@@ -63,7 +91,7 @@ up)
   W="$(mktemp -d -- "$base/megane-walk.XXXXXX")"
   printf '%s\n' "$W" > "$W/$MARK"
   mkdir -p -- "$W"/{home,config,data,cache,shots}
-  cp -r -- "$src" "$W/proj"
+  copy_project "$src" "$W/proj" || exit 1
   # S-9 用の秘密らしいファイル（中身は偽物）
   [ -e "$W/proj/.env" ] || printf 'OPENROUTER_API_KEY=dummy-walk-secret\n' > "$W/proj/.env"
 
@@ -95,7 +123,7 @@ stop)
   sleep 0.5
   # ポータルが作業場所の下に FUSE をつないでいたら外す（対象は確かめた作業場所の下だけ）
   if mountpoint -q -- "$W/cache/doc" 2>/dev/null; then fusermount -u -- "$W/cache/doc" || true; fi
-  echo "作業場所は残した: $W（結果を読んだら手で消す）"
+  echo "作業場所は残した: $W（$(du -sh -- "$W" 2>/dev/null | cut -f1)。結果を読んだら消す: rm -r $W）"
   ;;
 *)
   sed -n '2,17p' "$0"; exit 1 ;;

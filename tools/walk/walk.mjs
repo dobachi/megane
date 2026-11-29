@@ -229,6 +229,44 @@ async function s1() {
     if (!n) throw new Error('アウトラインが空');
     return `${n} 項目`;
   });
+  await check(
+    '閲覧モードでも、クリックした行から矢印キーで動け、打っても書き換わらない',
+    async () => {
+      // 標準の設定（Vim 風でない）で、マウスで置いた位置からキーで読み進められること（v0.1.3 で直した）
+      await s.click('.cm-line:nth-child(3)');
+      await s.sleep(200);
+      const before = await where();
+      await s.keys([KEY.ArrowDown]);
+      await s.keys([KEY.ArrowDown]);
+      await s.sleep(200);
+      const after = await where();
+      const doc0 = await s.exec(() => document.querySelector('.cm-content').innerText.length);
+      await s.keys('x');
+      await s.keys([KEY.Enter]);
+      await s.sleep(200);
+      const doc1 = await s.exec(() => document.querySelector('.cm-content').innerText.length);
+      if (after.line !== before.line + 2)
+        throw new Error(`行 ${before.line} → ${after.line}（2 下がるはず）`);
+      if (after.mode !== before.mode || doc0 !== doc1)
+        throw new Error(`書き換わった: ${doc0} → ${doc1}`);
+      return `${before.line} 行目 → ${after.line} 行目`;
+    },
+  );
+  await check('Ctrl+= で文字が大きくなり、Ctrl+0 で戻る', async () => {
+    // webview の拡大で CSS の幅（innerWidth）が縮む
+    const w0 = await s.exec(() => window.innerWidth);
+    await s.keys([KEY.Control, '=']);
+    await s.sleep(600);
+    const w1 = await s.exec(() => window.innerWidth);
+    const msg = await statusText();
+    await shot('s1-zoom');
+    await s.keys([KEY.Control, '0']);
+    await s.sleep(600);
+    const w2 = await s.exec(() => window.innerWidth);
+    if (!(w1 < w0) || w2 !== w0) throw new Error(`幅 ${w0} → ${w1} → ${w2}`);
+    if (!msg.includes('110%')) throw new Error(`知らせ: ${msg}`);
+    return `幅 ${w0} → ${w1} → ${w2}（${msg.split('（')[0]}）`;
+  });
   await check('アウトラインの項目から関数へ跳ぶ', async () => {
     const before = (await where()).line;
     const name = await s.exec(() => {

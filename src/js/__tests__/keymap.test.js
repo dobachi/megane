@@ -176,3 +176,22 @@ describe('isModifierOnly', () => {
       expect(isModifierOnly({ key })).toBe(false);
   });
 });
+
+describe('文字の大きさのキー', () => {
+  const at = (ev, mode = 'read') =>
+    resolveKey(normalizeKey(ev), { mode, pending: null, cursor: 'standard' }).action;
+
+  it('配列の違いを吸収して、どのモードでも効く', () => {
+    expect(at({ key: '=', ctrlKey: true })).toBe('zoom:in'); // US
+    expect(at({ key: '+', ctrlKey: true, shiftKey: true })).toBe('zoom:in'); // 日本語配列
+    expect(at({ key: '+', ctrlKey: true })).toBe('zoom:in'); // テンキー
+    expect(at({ key: '-', ctrlKey: true }, 'edit')).toBe('zoom:out');
+    expect(at({ key: '0', ctrlKey: true }, 'input')).toBe('zoom:reset');
+  });
+
+  it('ヘルプには別名を出さない', () => {
+    const keys = helpSections()[0].items.map((i) => i.key);
+    expect(keys).toContain('Ctrl++');
+    expect(keys).not.toContain('Ctrl+=');
+  });
+});
