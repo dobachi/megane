@@ -183,7 +183,7 @@ HOME="$W/home" XDG_CONFIG_HOME="$W/config" XDG_DATA_HOME="$W/data" \
    - 人が操作し、私は手順と記録用紙を用意して結果を検証する
    - tauri-driver（WebDriver）でウィンドウを操作する（導入が要る）
    - 表示の確認だけにとどめる（WSLg では外部からキー入力を送れない。STATUS.md の記載。人が手で操作するのは問題ない）
-   - 推奨: 人が操作し、私が検証する。tauri-driver は導入の手間に見合わない
+   - 決定（2026-11-29）: tauri-driver を入れた。AI を使わない S-1・S-2・S-4・S-5・S-10 は `make walk` で自動で歩く（[WALKTHROUGH-AUTO.md](WALKTHROUGH-AUTO.md)）。AI を使うものと、分かりやすさの判断は人が行う
 4. **開く対象**: tana のコピーだけでよいか。型階層（S-3）と G-2（1つの道具で複数の言語）を確かめたいなら、Java / Python / C++ のプロジェクトも1つ加える
    - 推奨: Python か Java の小さなプロジェクトを1つ加える
 5. **既知の不足の扱い**: S-3・S-8・S-9 の「現状の見込み」を、歩く前に直すか、歩いて確かめてから直すか

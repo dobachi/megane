@@ -1,5 +1,5 @@
 .PHONY: help doctor setup dev build build-frontend test test-js test-rust lint lint-js lint-rust \
-        format format-js format-rust format-check docgate check release clean
+        format format-js format-rust format-check docgate check walk release clean
 
 UNAME_S := $(shell uname -s)
 
@@ -18,6 +18,7 @@ help:
 	@echo "  make format       全フォーマット"
 	@echo "  make docgate      設計文書のゲート（出口判定つき）と検出器のテスト"
 	@echo "  make check        format-check + lint + test + フロントのビルド + docgate"
+	@echo "  make walk         ウォークスルーを自動で歩く（Linux。PROJECT=開くプロジェクト。docs/WALKTHROUGH-AUTO.md）"
 
 doctor:
 	@missing=0; \
@@ -80,6 +81,18 @@ docgate:
 	tools/docgate/test_docgate.sh > /dev/null && echo "docgate のテスト OK"
 
 check: format-check lint test build-frontend docgate
+
+# 自動ウォークスルー（Linux のみ）。プロジェクトのコピーと隔離したホームで歩き、止めて結果を残す。
+# 作業場所は消さない（結果を読んでから手で消す）
+PROJECT ?= ../tana
+walk:
+	npm run build:frontend
+	cd src-tauri && cargo build --release -p megane
+	@W=$$(tools/walk/env.sh up "$(PROJECT)") || exit 1; \
+	node tools/walk/walk.mjs "$$W"; r=$$?; \
+	tools/walk/env.sh stop "$$W"; \
+	echo "結果: $$W/report.md（スクリーンショットは $$W/shots/）"; \
+	exit $$r
 
 # リリース。版は package.json / Cargo.toml / tauri.conf.json の3か所にあるので、必ずここから上げる。
 # どこかで失敗したら以降は実行しない

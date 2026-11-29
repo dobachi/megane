@@ -1,0 +1,115 @@
+# Megane - ウォークスルーの自動実行
+
+[WALKTHROUGH.md](WALKTHROUGH.md) のシナリオのうち、AI を使わないもの（S-1・S-2・S-4・S-5・S-10）を、
+本物の窓・設定・プロジェクトに触れずに自動で歩かせる手順。別の Linux の環境でも同じ手順で再現できる。
+
+- 判定するのは「操作が通ったか・その文言が出たか」まで。「画面だけで分かるか」は判定しない。スクリーンショットを人かレビューの AI が読む
+- AI を使うシナリオ（S-6〜S-9）は対象外。費用がかかり、結果が毎回変わるため
+- 対応するのは Linux だけ。tauri-driver は macOS に対応しておらず、Windows では Edge の WebDriver を使う別の準備が要る（未整備）
+
+## 仕組み
+
+| 部品 | 役目 |
+| --- | --- |
+| Xvfb | 画面の無い専用のディスプレイ（既定 `:97`）。デスクトップや WSLg に窓を出さない |
+| tauri-driver + WebKitWebDriver | アプリを起動し、W3C WebDriver でキー・クリックを送り、画面の文言（DOM）を読む |
+| xdotool | WebDriver で押せないものを押す。マウスのサイドボタン（戻る・進む）と、ネイティブの確認ダイアログ（GTK） |
+| dbus-run-session | D-Bus のセッションを分ける。分けないと、画面から保存した API キーが本物の鍵ストアに入る |
+| `tools/walk/env.sh` | 隔離した作業場所を作り、上の部品を立てる・止める |
+| `tools/walk/wd.mjs` | 依存の無い最小の WebDriver クライアント（Node 22 の fetch だけ） |
+| `tools/walk/walk.mjs` | シナリオの手順と判定。結果を `report.md` と `shots/` に書く |
+
+作業場所（`megane-walk.XXXXXX`）の中身:
+
+| パス | 中身 |
+| --- | --- |
+| `proj/` | 開くプロジェクトのコピー。S-5 の編集や `.megane/` はここに書かれる。S-9 用の偽の `.env` も置く |
+| `home/` `config/` `data/` `cache/` | アプリの `HOME` と `XDG_*`。信頼の状態・設定・送信の同意はここに残る |
+| `report.md` `shots/` | 結果 |
+| `xvfb.pgid` `driver.pgid` `.megane-walk` | 止めるための記録と、作業場所であることの印 |
+
+## 安全のための決まり
+
+`env.sh` は次を守る。直すときも崩さない。
+
+- **作業場所は `env.sh up` が `mktemp` で作ったものだけを扱う。** `stop` は、名前が `megane-walk.XXXXXX` で、中に自分が置いた印（`.megane-walk` に自分のパス）があるときだけ動く
+- **止めるのは、自分が `setsid` で起動したプロセスグループだけ。** 番号を記録し、止める前にグループの先頭が `Xvfb` / `dbus-run-session` であることを確かめる。プロセスの名前や環境変数の一致で探して止めることはしない（条件が緩むと関係ないプロセスを止める）
+- **何も消さない。** 作業場所は結果を読んだあとで人が消す
+- アプリが dbus の下で起こす補助（ポータルなど）も同じグループに入る。`stop` のあとに何も残らないことは確かめてある
+
+## 準備（1回だけ）
+
+Ubuntu 22.04 で確かめた。sudo が要るのは1つ目だけ。
+
+```bash
+# WebDriver の本体・専用の画面・キー送信の道具
+sudo apt-get update
+sudo apt-get install -y webkit2gtk-driver xvfb xdotool
+
+# Tauri の WebDriver 仲介役（~/.cargo/bin に入る）
+cargo install tauri-driver --locked
+
+# 確認（4行とも場所が出ればよい）
+command -v WebKitWebDriver tauri-driver Xvfb xdotool
+```
+
+ほかに Megane のビルドに要るもの（`make doctor` で見る）と、Node 22 以上が要る。
+
+確かめた版: Ubuntu 22.04.5、webkit2gtk-driver 2.50.4、tauri-driver 2.2.0、xdotool 3.20160805.1、Node 22.18.0。
+
+## 実行
+
+```bash
+make walk                      # 既定は ../tana を開く
+make walk PROJECT=~/src/foo    # 別のプロジェクトを開く
+```
+
+`make walk` は次を順に行う。
+
+1. フロントエンドとリリースのバイナリをビルドする
+2. `tools/walk/env.sh up` で作業場所を作り、Xvfb と tauri-driver を立てる
+3. `node tools/walk/walk.mjs` で歩く
+4. `tools/walk/env.sh stop` で止める（作業場所は残る）
+5. `report.md` の場所を出す。失敗した手順があれば終了コードは 1
+
+手で分けて走らせるとき:
+
+```bash
+W=$(tools/walk/env.sh up ../tana)     # 作業場所のパスが出る
+node tools/walk/walk.mjs "$W"
+tools/walk/env.sh stop "$W"
+```
+
+環境変数: `WALK_BASE`（作業場所を作る場所。既定は `$TMPDIR` か `/tmp`）、`WALK_DISPLAY`（既定 `:97`）、`WALK_PORT`（既定 `4444`）、`MEGANE_BIN`（歩かせるバイナリ）。
+
+## 結果の読み方
+
+`report.md` は手順ごとに1行。
+
+| 結果 | 意味 |
+| --- | --- |
+| PASS | 操作が通り、期待した文言・位置になった |
+| FAIL | 通らなかった。詳細に、実際の値と期待した値を書く |
+| NOTE | 失敗ではないが記録しておく所見（例: 呼び出し元に別の言語が混ざる） |
+
+スクリーンショット（`shots/`）は、手順の要所で撮る。分かりやすさはここで見る。
+
+## 落とし穴（実際に踏んだもの）
+
+| 症状 | 原因 | 対処 |
+| --- | --- | --- |
+| `in_path` と打つと `in-path` になる | WebKitWebDriver は Shift の要る記号を Shift なしで送る | `wd.mjs` が記号と大文字で Shift を明示的に押す |
+| 1回目が落ちた後、次の実行がセッションを作れない | 前のセッションが残る | `webkitdriver.sh` で `--replace-on-new-session` を付ける |
+| 実行が固まる | ネイティブの確認ダイアログを WebDriver は押せない | `walk.mjs` の `answerDialog` が xdotool で押す。WebDriver の各呼び出しには 20 秒の上限を付け、固まりは失敗として出す |
+| `<select>` を選べない | WebDriver からネイティブの選択肢は操作できない | 値を変えて `change` を送る（人の操作とは違う、と報告に書く） |
+| マウスのサイドボタンを押せない | WebDriver に無い | xdotool で 8（戻る）・9（進む）を押す |
+| 隔離したのに鍵ストアが本物 | 鍵ストアは `HOME` ではなく D-Bus のセッションに付く | `dbus-run-session` で分ける |
+
+## これで見つかったもの（2026-11-29）
+
+| 見つかったこと | 扱い |
+| --- | --- |
+| 最初の保存・信頼・最初の AI 送信で、アプリが固まる。ネイティブの確認がメインスレッドを止めていた（Tauri は async でないコマンドをメインスレッドで走らせる） | 直した（3つのコマンドを async にした） |
+| Vim 風の `12G` が効かない。Shift を押した瞬間に回数が消えていた | 直した（修飾キーだけの keydown を無視する） |
+| Ctrl+T で跳んだ直後に `e` を押しても、カーソルがエディタに入らず、打った文字が入らない | 直した（`e` でエディタにフォーカスする） |
+| Rust の関数の呼び出し元に、JS の関数が混ざる（`in_path` の35件中17件）。深さ3で `find` のような短い名前を経由して広がる | 未対応。言語をまたぐ名前の一致を落とすかを決める |

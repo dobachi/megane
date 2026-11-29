@@ -1,0 +1,617 @@
+// walk.mjs — docs/WALKTHROUGH.md のうち AI を使わないシナリオ（S-1・S-2・S-5・S-10）を自動で歩く。
+//
+//   node tools/walk/walk.mjs <作業場所>      # 作業場所は tools/walk/env.sh up が返したもの
+//
+// 結果は <作業場所>/report.md と <作業場所>/shots/*.png。判定は「操作が通ったか・その文言が出たか」まで。
+// 「画面だけで分かるか」は判定しない（スクリーンショットを人かレビューの AI が読む）。
+
+import { execFileSync } from 'node:child_process';
+import { readFileSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { session, KEY } from './wd.mjs';
+
+const W = resolve(process.argv[2] ?? '');
+if (!process.argv[2]) {
+  console.error('使い方: node tools/walk/walk.mjs <作業場所>');
+  process.exit(2);
+}
+const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
+const app = process.env.MEGANE_BIN ?? join(root, 'src-tauri/target/release/megane');
+const display = process.env.WALK_DISPLAY ?? ':97';
+const proj = join(W, 'proj');
+
+const results = [];
+let scenario = '';
+let shotNo = 0;
+let s;
+
+function record(step, verdict, detail = '') {
+  results.push({ scenario, step, verdict, detail });
+  const mark = { PASS: '✓', FAIL: '✗', NOTE: '·' }[verdict];
+  console.log(`${mark} ${scenario} ${step}${detail ? ` — ${detail}` : ''}`);
+}
+async function check(step, fn) {
+  try {
+    const r = await fn();
+    if (r === false) record(step, 'FAIL');
+    else record(step, 'PASS', typeof r === 'string' ? r : '');
+  } catch (e) {
+    record(step, 'FAIL', String(e.message ?? e).slice(0, 300));
+  }
+}
+async function shot(name) {
+  const f = `shots/${String(++shotNo).padStart(2, '0')}-${name}.png`;
+  await s.shot(join(W, f)).catch(() => {});
+  return f;
+}
+
+// ---- 画面の読み取り ----
+const where = () =>
+  s.exec(() => ({
+    file: document.getElementById('file-name')?.innerText ?? '',
+    line: Number(document.querySelector('.cm-activeLineGutter')?.innerText ?? 0),
+    mode: document.getElementById('mode')?.innerText ?? '',
+  }));
+const statusText = () => s.exec(() => document.getElementById('status')?.innerText ?? '');
+const overlayOpen = () =>
+  s.exec(() =>
+    [...document.querySelectorAll('.overlay')].some(
+      (o) => !o.hidden && getComputedStyle(o).display !== 'none',
+    ),
+  );
+/** ツリーの行（先頭の ▸ や rs の印を除いた名前）を押す。 */
+async function clickTree(name) {
+  const ok = await s.exec((n) => {
+    document.querySelectorAll('[data-walk]').forEach((e) => e.removeAttribute('data-walk'));
+    const li = [...document.querySelectorAll('#files li')]
+      .reverse()
+      .find((e) => e.lastChild?.textContent === n);
+    if (!li) return false;
+    li.setAttribute('data-walk', 't');
+    li.scrollIntoView({ block: 'center' });
+    return true;
+  }, name);
+  if (!ok) throw new Error(`ツリーに「${name}」が無い`);
+  await s.click('[data-walk="t"]');
+  await s.sleep(400);
+}
+const editorFocused = () => s.exec(() => Boolean(document.activeElement?.closest('.cm-editor')));
+
+/** container の中で、文字列が text に一致する（または含む）最初の要素を本物のクリックで押す。 */
+async function clickText(container, text, { exact = true, tag = '*' } = {}) {
+  const ok = await s.exec(
+    (c, t, ex, tg) => {
+      document.querySelectorAll('[data-walk]').forEach((e) => e.removeAttribute('data-walk'));
+      const els = [...document.querySelectorAll(`${c} ${tg}`)].filter(
+        (e) => e.offsetParent !== null,
+      );
+      // いちばん内側の要素を選ぶ
+      const hit = els.reverse().find((e) => {
+        const v = e.innerText?.trim() ?? '';
+        return ex ? v === t : v.includes(t);
+      });
+      if (!hit) return false;
+      hit.setAttribute('data-walk', '1');
+      hit.scrollIntoView({ block: 'center' });
+      return true;
+    },
+    container,
+    text,
+    exact,
+    tag,
+  );
+  if (!ok) throw new Error(`${container} に「${text}」が無い`);
+  await s.click('[data-walk="1"]');
+  await s.sleep(400);
+}
+
+async function openBySymbol(name) {
+  await s.keys([KEY.Control, 't']);
+  await s.sleep(300);
+  await s.keys(name);
+  await s.wait(() => s.exec(() => document.getElementById('overlay-list')?.children.length > 0), {
+    what: `シンボル検索の候補（${name}）`,
+  });
+  await s.keys(KEY.Enter);
+  await s.sleep(800);
+}
+
+/** Xvfb の中でマウスのサイドボタンを押す（8=戻る、9=進む）。WebDriver では押せない。 */
+function sideButton(n) {
+  const env = { ...process.env, DISPLAY: display };
+  const win = execFileSync('xdotool', ['search', '--name', 'Megane'], { env })
+    .toString()
+    .trim()
+    .split('\n')[0];
+  execFileSync('xdotool', ['mousemove', '--window', win, '640', '400', 'click', String(n)], {
+    env,
+  });
+}
+
+/**
+ * ネイティブの確認ダイアログ（GTK）を待って、ボタンを押す。WebDriver からは見えないので xdotool で押す。
+ * ボタンは左が「進める」、右が「やめる」（privileged.rs の OkCancelCustom）。
+ */
+async function answerDialog(title, which = 'ok', timeout = 8000) {
+  const env = { ...process.env, DISPLAY: display };
+  const end = Date.now() + timeout;
+  for (;;) {
+    let win = '';
+    try {
+      win = execFileSync('xdotool', ['search', '--onlyvisible', '--name', title], { env })
+        .toString()
+        .trim()
+        .split('\n')[0];
+    } catch {
+      /* まだ出ていない */
+    }
+    if (win) {
+      const geo = execFileSync('xdotool', ['getwindowgeometry', '--shell', win], {
+        env,
+      }).toString();
+      const W_ = Number(/WIDTH=(\d+)/.exec(geo)[1]);
+      const H_ = Number(/HEIGHT=(\d+)/.exec(geo)[1]);
+      const x = which === 'ok' ? Math.round(W_ / 4) : Math.round((W_ * 3) / 4);
+      execFileSync(
+        'xdotool',
+        ['mousemove', '--window', win, String(x), String(H_ - 16), 'click', '1'],
+        { env },
+      );
+      await new Promise((r) => setTimeout(r, 500));
+      return true;
+    }
+    if (Date.now() > end) throw new Error(`ダイアログ「${title}」が出ない`);
+    await new Promise((r) => setTimeout(r, 200));
+  }
+}
+
+async function start() {
+  s = await session({ app, args: [proj] });
+  await s.wait(() => s.exec(() => document.getElementById('files')?.children.length > 0), {
+    what: 'ファイルツリー',
+    timeout: 15000,
+  });
+}
+
+// ---- S-1 ----
+async function s1() {
+  scenario = 'S-1';
+  await check('ヘッダーにパス・ブランチ@コミット・信頼の状態', async () => {
+    const h = await s.exec(() => document.querySelector('header')?.innerText ?? '');
+    if (!h.includes(proj) || !/@[0-9a-f]{7}/.test(h) || !h.includes('未信頼')) throw new Error(h);
+    return h.split('\n').slice(0, 2).join(' / ');
+  });
+  await check('ツリーで src-tauri → src → lib.rs を開く', async () => {
+    await clickTree('src-tauri');
+    await clickTree('src');
+    await clickTree('lib.rs');
+    const w = await where();
+    if (!w.file.endsWith('src-tauri/src/lib.rs')) throw new Error(JSON.stringify(w));
+    return w.file;
+  });
+  await check('アウトラインが出る', async () => {
+    const n = await s.exec(
+      () => document.getElementById('outline')?.querySelectorAll('li').length ?? 0,
+    );
+    if (!n) throw new Error('アウトラインが空');
+    return `${n} 項目`;
+  });
+  await check('アウトラインの項目から関数へ跳ぶ', async () => {
+    const before = (await where()).line;
+    const name = await s.exec(() => {
+      const li = [...document.querySelectorAll('#outline li')].find((e) =>
+        /fn|function|\w/.test(e.innerText),
+      );
+      li?.setAttribute('data-walk', 'o');
+      return li?.innerText ?? '';
+    });
+    await s.click('[data-walk="o"]');
+    await s.sleep(500);
+    const after = (await where()).line;
+    if (after === before && after === 1) throw new Error(`行が動かない（${name}）`);
+    return `${name.split('\n')[0]} → ${after} 行目`;
+  });
+  await shot('s1-outline');
+  for (const f of ['Cargo.toml', 'package.json', 'README.md']) {
+    await check(`表示だけの言語に色が付く: ${f}`, async () => {
+      await clickTree(f);
+      await s.sleep(600);
+      const n = await s.exec(
+        () =>
+          [...document.querySelectorAll('.cm-content span')].filter(
+            (e) =>
+              getComputedStyle(e).color !==
+              getComputedStyle(document.querySelector('.cm-content')).color,
+          ).length,
+      );
+      if (!n) throw new Error('色の付いた字句が無い');
+      return `色付きの字句 ${n}`;
+    });
+  }
+  await shot('s1-readme');
+  await check('? でヘルプが開き、Esc で閉じる', async () => {
+    await s.keys('?');
+    await s.sleep(500);
+    const open = await overlayOpen();
+    await shot('s1-help');
+    await s.keys(KEY.Escape);
+    await s.sleep(300);
+    if (!open) throw new Error('ヘルプが開かない');
+    if (await overlayOpen()) throw new Error('Esc で閉じない');
+  });
+  await check('y p でパスをコピーした旨が出る', async () => {
+    await clickTree('Makefile');
+    await s.keys('yp');
+    await s.sleep(400);
+    const st = await statusText();
+    if (!/コピー/.test(st)) throw new Error(`状態行: ${st}`);
+    return st.trim();
+  });
+}
+
+// ---- S-2 ----
+async function s2() {
+  scenario = 'S-2';
+  await check('Ctrl+T で in_path を開く（記号 _ を含む語）', async () => {
+    await openBySymbol('in_path');
+    const w = await where();
+    if (!w.file.endsWith('fude.rs') || w.line !== 48) throw new Error(JSON.stringify(w));
+    return `${w.file}:${w.line}`;
+  });
+  await check('g c で呼び出し元が出る', async () => {
+    await s.keys('gc');
+    await s.sleep(1200);
+    const t = await s.text('#panel-list');
+    if (!t?.includes('candidates')) throw new Error('candidates が無い');
+    const rows = await s.exec(() =>
+      [...document.querySelectorAll('#panel-list li')].map((li) => ({
+        loc: li.title,
+        badge: li.querySelector('.badge')?.innerText ?? '',
+      })),
+    );
+    const js = rows.filter((r) => /\.js:/.test(r.loc));
+    if (js.length)
+      record(
+        'g c の結果に別の言語が混ざる',
+        'NOTE',
+        `Rust の in_path の呼び出し元 ${rows.length} 件のうち ${js.length} 件が JS（例: ${js[0].loc}・${js[0].badge}）。深さ3で find などの短い名前を経由して広がる`,
+      );
+    return `${rows.length} 件`;
+  });
+  await shot('s2-incoming');
+  await check('g o で呼び出し先が出る', async () => {
+    await s.keys('go');
+    await s.sleep(1000);
+    return `${await s.exec(() => document.querySelectorAll('#panel-list li').length)} 件`;
+  });
+  let from;
+  await check('g r の参照から1件に跳ぶ', async () => {
+    from = await where();
+    await s.keys('gr');
+    await s.sleep(1000);
+    const n = await s.exec(() => {
+      const lis = [...document.querySelectorAll('#panel-list li')];
+      const li = lis.find((e) => !e.title?.includes(':48')) ?? lis[0];
+      li?.setAttribute('data-walk', 'r');
+      return lis.length;
+    });
+    if (!n) throw new Error('参照が無い');
+    await s.click('[data-walk="r"]');
+    await s.sleep(600);
+    const to = await where();
+    if (to.line === from.line && to.file === from.file) throw new Error('動かない');
+    return `${n} 件 → ${to.file}:${to.line}`;
+  });
+  const back = async (how, fn) =>
+    check(`${how}で跳ぶ前の行に戻る`, async () => {
+      const at = await where();
+      await fn();
+      await s.sleep(600);
+      const w = await where();
+      if (w.file !== from.file || w.line !== from.line)
+        throw new Error(
+          `${at.file}:${at.line} から ${w.file}:${w.line}（期待 ${from.file}:${from.line}）`,
+        );
+      return `${w.file}:${w.line}`;
+    });
+  const forward = async (how, fn) =>
+    check(`${how}で進む`, async () => {
+      await fn();
+      await s.sleep(600);
+      const w = await where();
+      if (w.file === from.file && w.line === from.line) throw new Error('動かない');
+      return `${w.file}:${w.line}`;
+    });
+  await back('Alt+←', () => s.keys([KEY.Alt, KEY.ArrowLeft]));
+  await forward('Alt+→', () => s.keys([KEY.Alt, KEY.ArrowRight]));
+  await back('‹ ボタン', () => s.click('#nav-back'));
+  await forward('› ボタン', () => s.click('#nav-forward'));
+  await back('マウスのサイドボタン（8）', () => sideButton(8));
+  await forward('マウスのサイドボタン（9）', () => sideButton(9));
+  await check('JS の関数でも g c が出る（createFavoritesView）', async () => {
+    await openBySymbol('createFavoritesView');
+    await s.keys('gc');
+    await s.sleep(1200);
+    const n = await s.exec(() => document.querySelectorAll('#panel-list li').length);
+    if (!n) throw new Error('出ない');
+    return `${n} 件`;
+  });
+  await check('Ctrl+Shift+F でテキスト検索に切り替わる', async () => {
+    await s.keys([KEY.Control, KEY.Shift, 'f']);
+    await s.sleep(400);
+    await s.keys('fude-cli');
+    await s.sleep(1500);
+    const n = await s.exec(() => document.getElementById('overlay-list')?.children.length ?? 0);
+    await shot('s2-text-search');
+    await s.keys(KEY.Escape);
+    if (!n) throw new Error('候補が出ない');
+    return `${n} 件`;
+  });
+  for (const q of ['', '!!!', '日本語', 'x'.repeat(300)]) {
+    await check(
+      `道を外れる: シンボル検索に「${q.length > 20 ? `${q.slice(0, 5)}…(${q.length}文字)` : q || '空'}」`,
+      async () => {
+        await s.keys([KEY.Control, 't']);
+        await s.sleep(300);
+        if (q)
+          await s.exec((v) => {
+            const i = document.getElementById('overlay-input');
+            i.value = v;
+            i.dispatchEvent(new Event('input', { bubbles: true }));
+          }, q);
+        await s.sleep(800);
+        const r = await s.exec(() => ({
+          n: document.getElementById('overlay-list')?.children.length ?? 0,
+          st: document.getElementById('status')?.innerText,
+        }));
+        await s.keys(KEY.Escape);
+        return `候補 ${r.n} 件・落ちない`;
+      },
+    );
+  }
+  await check('道を外れる: 空行で g d', async () => {
+    await clickTree('Makefile');
+    await openBySymbol('in_path');
+    await s.keys('k');
+    await s.keys('gd');
+    await s.sleep(600);
+    return (await statusText()).trim() || '（状態行は空）';
+  });
+}
+
+// ---- S-5 ----
+async function s5() {
+  scenario = 'S-5';
+  const file = join(proj, 'src-tauri/src/fude.rs');
+  const original = readFileSync(file, 'utf8');
+  await check('e で編集し、Ctrl+S で保存する', async () => {
+    await openBySymbol('in_path');
+    await s.keys('e');
+    await s.sleep(300);
+    const mode = (await where()).mode;
+    if (!(await editorFocused())) {
+      record(
+        'Ctrl+T で跳んだ後の e でカーソルがエディタに入らない',
+        'FAIL',
+        `モード表示は「${mode}」になるが、フォーカスは ${await s.exec(() => document.activeElement?.tagName)}。そのまま打った文字は入らない。人ならエディタをクリックするので、ここではクリックして続ける`,
+      );
+      await s.click('.cm-content');
+      await s.sleep(200);
+    }
+    await s.keys('// walk-edit', KEY.Enter);
+    await s.keys([KEY.Control, 's']);
+    await answerDialog('書き込み'); // 最初の保存だけネイティブで確認する（D-26）
+    await s.sleep(800);
+    const disk = readFileSync(file, 'utf8');
+    if (!disk.includes('// walk-edit'))
+      throw new Error(`ファイルに書かれていない（モード表示: ${mode}）`);
+    return `モード表示「${mode}」・状態行「${(await statusText()).trim()}」`;
+  });
+  await shot('s5-saved');
+  await check('未保存のまま別のファイルへ移ろうとすると止まる', async () => {
+    await s.keys('// unsaved');
+    await s.sleep(200);
+    await s.keys(KEY.Escape);
+    await s.sleep(200);
+    await clickTree('Makefile');
+    await s.sleep(500);
+    const w = await where();
+    const st = (await statusText()).trim();
+    await shot('s5-unsaved');
+    if (w.file.endsWith('Makefile')) throw new Error(`黙って移った（状態行: ${st}）`);
+    return `移らずに止まった・状態行「${st}」`;
+  });
+  writeFileSync(file, original); // 後の S-10 のために戻す（コピーなので本物には影響しない）
+}
+
+// ---- S-4 ----
+async function s4() {
+  scenario = 'S-4';
+  const badge = () => s.exec(() => document.getElementById('trust')?.innerText ?? '');
+  await check('信頼のバッジを押すとネイティブの確認が出て、やめると未信頼のまま', async () => {
+    await s.click('#trust');
+    await answerDialog('信頼', 'cancel');
+    await s.sleep(400);
+    const b = await badge();
+    if (!b.includes('未信頼')) throw new Error(b);
+    return b;
+  });
+  await check('進めると「信頼済み」になる', async () => {
+    await s.click('#trust');
+    await answerDialog('信頼', 'ok');
+    await s.sleep(600);
+    const b = await badge();
+    await shot('s4-trusted');
+    if (!b.includes('信頼済み')) throw new Error(b);
+    return `${b}・状態行「${(await statusText()).trim()}」`;
+  });
+}
+async function s4Persist() {
+  scenario = 'S-4';
+  await check('再起動しても「信頼済み」のまま', async () => {
+    const b = await s.exec(() => document.getElementById('trust')?.innerText ?? '');
+    if (!b.includes('信頼済み')) throw new Error(b);
+    return b;
+  });
+}
+
+// ---- S-10 ----
+async function s10() {
+  scenario = 'S-10';
+  await check('v s の設定でカーソル移動を「Vim 風」にする', async () => {
+    await s.keys(KEY.Escape);
+    await s.keys('vs');
+    await s.sleep(500);
+    const opts = await s.exec(() =>
+      [...document.querySelectorAll('.dialog.settings select')].map((x) =>
+        [...x.options].map((o) => o.text),
+      ),
+    );
+    // select は WebDriver で選べないので、値を変えて change を送る（人の操作とは違う）
+    const ok = await s.exec(() => {
+      const sel = [...document.querySelectorAll('.dialog.settings select')].find((x) =>
+        [...x.options].some((o) => /Vim/.test(o.text)),
+      );
+      if (!sel) return false;
+      sel.value = [...sel.options].find((o) => /Vim/.test(o.text)).value;
+      sel.dispatchEvent(new Event('change', { bubbles: true }));
+      return true;
+    });
+    await shot('s10-settings');
+    await s.keys(KEY.Escape);
+    await s.sleep(300);
+    if (!ok) throw new Error(`Vim の選択肢が無い: ${JSON.stringify(opts)}`);
+    return `選択肢 ${JSON.stringify(opts)}`;
+  });
+  await openBySymbol('candidates');
+  const L = async () => (await where()).line;
+  const motion = async (label, keys, expect) =>
+    check(
+      `${label}（${keys.map((k) => (typeof k === 'string' ? k : '修飾つき')).join(' ')}）`,
+      async () => {
+        const before = await L();
+        await s.keys(...keys);
+        await s.sleep(250);
+        const after = await L();
+        const exp = typeof expect === 'function' ? expect(before) : expect;
+        if (after !== exp) throw new Error(`${before} → ${after}（期待 ${exp}）`);
+        return `${before} → ${after}`;
+      },
+    );
+  await motion('j で下', ['j'], (b) => b + 1);
+  await motion('k で上', ['k'], (b) => b - 1);
+  await motion('5j で5行下', ['5j'], (b) => b + 5);
+  await motion('g g で先頭', ['gg'], 1);
+  await motion('12G で12行目', ['12G'], 12);
+  await check('（切り分け）Shift を押さずに送った 12G', async () => {
+    // WebDriver で Shift を押さずに 'G' だけ送る。これが通り 12G が落ちるなら、Shift の keydown で回数が消えている
+    await s.keys('gg');
+    await s.exec(() => {});
+    const actions = [...'12G'].flatMap((c) => [
+      { type: 'keyDown', value: c },
+      { type: 'keyUp', value: c },
+    ]);
+    await s.raw('POST', '/actions', { actions: [{ type: 'key', id: 'kb', actions }] });
+    await s.sleep(250);
+    return `${await L()} 行目`;
+  });
+  await check('G で末尾', async () => {
+    await s.keys('G');
+    await s.sleep(250);
+    const n = await s.exec(() => document.querySelectorAll('.cm-gutterElement').length);
+    return `${await L()} 行目（ガターの要素 ${n}）`;
+  });
+  await check('Ctrl+u / Ctrl+d で半画面', async () => {
+    const a = await L();
+    await s.keys([KEY.Control, 'u']);
+    await s.sleep(250);
+    const b = await L();
+    await s.keys([KEY.Control, 'd']);
+    await s.sleep(250);
+    const c = await L();
+    if (!(b < a && c > b)) throw new Error(`${a} → ${b} → ${c}`);
+    return `${a} → ${b} → ${c}`;
+  });
+  await check('Vim 風のままで二打鍵（g c）が効く', async () => {
+    await openBySymbol('in_path');
+    await s.keys('gc');
+    await s.sleep(1000);
+    const t = await s.text('#panel-title');
+    if (!t?.includes('呼び出し元')) throw new Error(t);
+  });
+  await check('入力欄では j k が文字として入る（シンボル検索）', async () => {
+    await s.keys([KEY.Control, 't']);
+    await s.sleep(300);
+    await s.keys('jkhl');
+    await s.sleep(200);
+    const v = await s.exec(() => document.getElementById('overlay-input')?.value);
+    await s.keys(KEY.Escape);
+    if (v !== 'jkhl') throw new Error(`入力欄の値: ${v}`);
+  });
+  await check('i で編集モードに入り、Esc で閲覧に戻る', async () => {
+    await s.keys('i');
+    await s.sleep(200);
+    const m1 = (await where()).mode;
+    await s.keys(KEY.Escape);
+    await s.sleep(200);
+    const m2 = (await where()).mode;
+    if (m1 === m2) throw new Error(`モード表示が変わらない: ${m1}`);
+    return `${m1} → ${m2}`;
+  });
+  await shot('s10-vim');
+}
+
+async function s10Persist() {
+  scenario = 'S-10';
+  await check('再起動しても Vim 風のまま', async () => {
+    await openBySymbol('candidates');
+    const a = (await where()).line;
+    await s.keys('j');
+    await s.sleep(250);
+    const b = (await where()).line;
+    if (b !== a + 1) throw new Error(`${a} → ${b}`);
+    return `j で ${a} → ${b}`;
+  });
+}
+
+function report() {
+  const lines = [
+    `# 自動ウォークスルーの結果`,
+    '',
+    `- 日時: ${new Date().toISOString()}`,
+    `- アプリ: ${app}`,
+    `- 開いたもの: ${proj}（コピー）`,
+    `- 判定は「操作が通ったか・その文言が出たか」まで。分かりやすさはスクリーンショット（shots/）で見る`,
+    '',
+    '| シナリオ | 手順 | 結果 | 詳細 |',
+    '| --- | --- | --- | --- |',
+    ...results.map(
+      (r) =>
+        `| ${r.scenario} | ${r.step} | ${r.verdict} | ${r.detail.replaceAll('|', '\\|').replaceAll('\n', ' ')} |`,
+    ),
+    '',
+  ];
+  writeFileSync(join(W, 'report.md'), lines.join('\n'));
+  const fail = results.filter((r) => r.verdict === 'FAIL').length;
+  console.log(`\n${results.length} 手順・失敗 ${fail}。${join(W, 'report.md')}`);
+  return fail;
+}
+
+try {
+  await start();
+  await s1();
+  await s2();
+  await s4();
+  await s5();
+  await s10();
+  await s.close();
+  await start(); // 再起動（同じ隔離ホーム）
+  await s4Persist();
+  await s10Persist();
+} catch (e) {
+  record('（中断）', 'FAIL', String(e.stack ?? e).slice(0, 400));
+} finally {
+  await s?.close().catch(() => {});
+}
+process.exit(report() ? 1 : 0);
