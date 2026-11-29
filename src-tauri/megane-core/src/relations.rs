@@ -7,6 +7,10 @@
 //! - 直接の呼び出し・参照: 0.9 / k（同じファイルの中なら +0.05、上限 0.95）
 //! - 受け手や修飾つきの呼び出し（`obj.m()` など。受け手の型は解決できない）: 0.6 / k
 //! - 定義が見つからない: 0.3（`unresolved` のノードにつなぐ）
+//!
+//! 名前の一致は、同じ言語の系統の中だけで取る（JS/TS は1つ、C/C++ は1つ、ほかは言語ごと）。
+//! Rust の `find` と JS の `arr.find()` のように、言語をまたいだ同名を結ばないため。
+//! 起点が名前だけで与えられたとき（`name`）は、言語が分からないので全体から探す。
 
 use crate::files::read_text;
 use crate::lang;
@@ -48,10 +52,31 @@ fn unresolved_node(name: &str) -> Value {
     json!({ "id": format!("unresolved:{name}"), "name": name, "kind": "unresolved" })
 }
 
-/// 名前（Rust の `Cart::total` のような修飾は最後の要素）が一致する定義。
+/// 言語の系統。互いに呼び合える言語は同じ系統にまとめる。
+pub(crate) fn family(path: &str) -> &'static str {
+    match lang::detect(Path::new(path)) {
+        Some("javascript" | "typescript" | "tsx") => "js",
+        Some("c" | "cpp") => "c",
+        Some(l) => l,
+        None => "",
+    }
+}
+
+/// 名前（Rust の `Cart::total` のような修飾は最後の要素）が一致する定義。全言語から探す。
 fn defs_named<'a>(ws: &'a Ws, name: &str, kinds: &[&str]) -> Vec<(&'a str, &'a Symbol)> {
+    defs_named_in(ws, name, kinds, None)
+}
+
+/// `defs_named` を、系統 `fam` のファイルに限ったもの（`None` なら全言語）。
+fn defs_named_in<'a>(
+    ws: &'a Ws,
+    name: &str,
+    kinds: &[&str],
+    fam: Option<&str>,
+) -> Vec<(&'a str, &'a Symbol)> {
     let short = name.rsplit("::").next().unwrap_or(name);
     ws.iter()
+        .filter(|(p, _)| fam.is_none_or(|f| family(p) == f))
         .flat_map(|(p, f)| f.symbols.iter().map(move |s| (p.as_str(), s)))
         .filter(|(_, s)| kinds.contains(&s.kind) && s.name.rsplit("::").next() == Some(short))
         .collect()
@@ -132,7 +157,7 @@ fn targets<'a>(
             let lang = lang::detect(Path::new(path)).unwrap_or("");
             let (_, text) = read_text(ctx, path)?;
             if let Some(name) = identifier_at(lang, &text, at) {
-                return Ok(defs_named(ws, &name, kinds));
+                return Ok(defs_named_in(ws, &name, kinds, Some(family(path))));
             }
             if let Some(id) = crate::syntax::facts::enclosing_function(&f.symbols, at) {
                 return Ok(vec![(p.as_str(), &f.symbols[id])]);
@@ -187,16 +212,20 @@ pub fn find_references_tool(ctx: &Context, input: &Value) -> Result<Value, ToolE
     let (ws, skipped) = all_facts(ctx);
     let mut kinds: Vec<&str> = CALLABLE.to_vec();
     kinds.extend_from_slice(TYPES);
-    let name = match input.get("name").and_then(Value::as_str) {
-        Some(n) => n.to_string(),
+    // 起点が位置で与えられたら、その言語の系統の中だけで探す
+    let (name, fam) = match input.get("name").and_then(Value::as_str) {
+        Some(n) => (n.to_string(), None),
         None => {
             let found = targets(&ws, ctx, input, &kinds)?;
-            let Some((_, s)) = found.first() else {
+            let Some((p, s)) = found.first() else {
                 return Ok(
                     json!({ "items": [], "total": 0, "next_cursor": null, "complete": true, "omitted": 0 }),
                 );
             };
-            s.name.rsplit("::").next().unwrap_or(&s.name).to_string()
+            (
+                s.name.rsplit("::").next().unwrap_or(&s.name).to_string(),
+                Some(family(p)),
+            )
         }
     };
     let limit = input
@@ -204,9 +233,12 @@ pub fn find_references_tool(ctx: &Context, input: &Value) -> Result<Value, ToolE
         .and_then(Value::as_u64)
         .unwrap_or(200)
         .clamp(1, 2000) as usize;
-    let k = defs_named(&ws, &name, &kinds).len();
+    let k = defs_named_in(&ws, &name, &kinds, fam).len();
     let mut items = Vec::new();
     for (path, _) in &ws {
+        if fam.is_some_and(|f| family(path) != f) {
+            continue;
+        }
         let Ok((_, text)) = read_text(ctx, path) else {
             continue;
         };
@@ -370,8 +402,9 @@ pub fn call_hierarchy_tool(ctx: &Context, input: &Value) -> Result<Value, ToolEr
                 .next()
                 .unwrap_or(&sym.name)
                 .to_string();
-            let k = defs_named(&ws, &short, CALLABLE).len();
-            for (p, f) in &ws {
+            let fam = family(&path);
+            let k = defs_named_in(&ws, &short, CALLABLE, Some(fam)).len();
+            for (p, f) in ws.iter().filter(|(p, _)| family(p) == fam) {
                 for call in f.calls.iter().filter(|c| c.name == short) {
                     let rel = if call.member { "member" } else { "direct" };
                     let conf = confidence(call.member, k, *p == path);
@@ -402,7 +435,7 @@ pub fn call_hierarchy_tool(ctx: &Context, input: &Value) -> Result<Value, ToolEr
             };
             for call in f.calls.iter().filter(|c| c.caller == Some(sym.id)) {
                 let rel = if call.member { "member" } else { "direct" };
-                let defs = defs_named(&ws, &call.name, CALLABLE);
+                let defs = defs_named_in(&ws, &call.name, CALLABLE, Some(family(&path)));
                 let k = defs.len();
                 let site = json!({ "path": path, "range": call.range });
                 if k == 0 {
@@ -482,11 +515,13 @@ pub fn type_hierarchy_tool(ctx: &Context, input: &Value) -> Result<Value, ToolEr
                 for b in &f.bases {
                     let owner = &f.symbols[b.class_id];
                     let same = (*p == path && owner.id == sym.id)
-                        || (owner.kind == "impl" && owner.name == sym.name);
+                        || (owner.kind == "impl"
+                            && owner.name == sym.name
+                            && family(p) == family(&path));
                     if !same {
                         continue;
                     }
-                    let defs = defs_named(&ws, &b.base, TYPES);
+                    let defs = defs_named_in(&ws, &b.base, TYPES, Some(family(p)));
                     let k = defs.len();
                     let site = json!({ "path": p, "range": b.range });
                     if k == 0 {
@@ -512,13 +547,14 @@ pub fn type_hierarchy_tool(ctx: &Context, input: &Value) -> Result<Value, ToolEr
                 }
             }
         } else {
-            let k = defs_named(&ws, &sym.name, TYPES).len();
-            for (p, f) in &ws {
+            let fam = family(&path);
+            let k = defs_named_in(&ws, &sym.name, TYPES, Some(fam)).len();
+            for (p, f) in ws.iter().filter(|(p, _)| family(p) == fam) {
                 for b in f.bases.iter().filter(|b| b.base == sym.name) {
                     let owner = &f.symbols[b.class_id];
                     // Rust の impl は、実装している型の定義に置き換える（無ければ impl のまま）
                     let (op, os) = if owner.kind == "impl" {
-                        defs_named(&ws, &owner.name, TYPES)
+                        defs_named_in(&ws, &owner.name, TYPES, Some(fam))
                             .into_iter()
                             .next()
                             .unwrap_or((p.as_str(), owner))
@@ -586,6 +622,94 @@ mod tests {
             .collect();
         n.sort();
         n
+    }
+
+    /// Rust の `find` と JS の `xs.find()` のように、言語をまたいだ同名を結ばない（自動ウォークスルーで発見）。
+    fn mixed() -> (tempfile::TempDir, Context) {
+        let dir = tempfile::tempdir().unwrap();
+        let r = dir.path();
+        fs::write(
+            r.join("lib.rs"),
+            "fn find() -> u32 {\n    in_path()\n}\n\nfn in_path() -> u32 {\n    1\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            r.join("app.js"),
+            "function pick(xs) {\n  return xs.find((x) => x);\n}\n\nfunction in_path() {\n  return 2;\n}\n",
+        )
+        .unwrap();
+        fs::write(
+            r.join("view.ts"),
+            "export function show(xs) {\n  return in_path();\n}\n",
+        )
+        .unwrap();
+        let ctx = Context::new(r.to_path_buf());
+        (dir, ctx)
+    }
+
+    #[test]
+    fn calls_are_matched_only_within_the_same_language_family() {
+        let (_d, ctx) = mixed();
+        // Rust の find の呼び出し元に、JS の xs.find() を持つ pick は入らない
+        let out = call_hierarchy_tool(
+            &ctx,
+            &json!({"path": "lib.rs", "line": 1, "col": 4, "direction": "incoming", "depth": 3}),
+        )
+        .unwrap();
+        assert_eq!(names(&out, "nodes"), vec!["find"]);
+        // Rust の in_path の呼び出し元は Rust の find だけ。同名の JS の定義は確信度を割らない
+        let out = call_hierarchy_tool(
+            &ctx,
+            &json!({"path": "lib.rs", "line": 5, "col": 4, "direction": "incoming"}),
+        )
+        .unwrap();
+        assert_eq!(names(&out, "nodes"), vec!["find", "in_path"]);
+        assert_eq!(out["edges"][0]["confidence"], 0.95);
+        // JS と TS は同じ系統。TS の show の呼び出し先は JS の in_path（Rust のものではない）
+        let out = call_hierarchy_tool(
+            &ctx,
+            &json!({"path": "view.ts", "line": 1, "col": 17, "direction": "outgoing"}),
+        )
+        .unwrap();
+        let ids: Vec<&str> = out["nodes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| n["id"].as_str().unwrap())
+            .collect();
+        assert!(ids.iter().any(|i| i.starts_with("app.js#")), "{ids:?}");
+        assert!(!ids.iter().any(|i| i.starts_with("lib.rs#")), "{ids:?}");
+    }
+
+    #[test]
+    fn definitions_and_references_by_position_stay_in_the_language_family() {
+        let (_d, ctx) = mixed();
+        // lib.rs 2行目の in_path の上 → Rust の定義だけ
+        let out =
+            goto_definition_tool(&ctx, &json!({"path": "lib.rs", "line": 2, "col": 5})).unwrap();
+        assert_eq!(out["total"], 1);
+        assert_eq!(out["items"][0]["path"], "lib.rs");
+        let out =
+            find_references_tool(&ctx, &json!({"path": "lib.rs", "line": 5, "col": 4})).unwrap();
+        let paths: Vec<&str> = out["items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["path"].as_str().unwrap())
+            .collect();
+        assert!(paths.iter().all(|p| *p == "lib.rs"), "{paths:?}");
+        // 名前だけで聞いたときは言語が分からないので全体から
+        let out = goto_definition_tool(&ctx, &json!({"name": "in_path"})).unwrap();
+        assert_eq!(out["total"], 2);
+    }
+
+    #[test]
+    fn family_groups_languages_that_call_each_other() {
+        assert_eq!(family("a.js"), family("b.tsx"));
+        assert_eq!(family("a.ts"), family("b.mjs"));
+        assert_eq!(family("a.c"), family("b.hpp"));
+        assert_ne!(family("a.rs"), family("b.js"));
+        assert_ne!(family("a.py"), family("b.java"));
     }
 
     #[test]

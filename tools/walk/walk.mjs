@@ -6,7 +6,7 @@
 // 「画面だけで分かるか」は判定しない（スクリーンショットを人かレビューの AI が読む）。
 
 import { execFileSync } from 'node:child_process';
-import { readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { session, KEY } from './wd.mjs';
@@ -273,9 +273,9 @@ async function s2() {
     const js = rows.filter((r) => /\.js:/.test(r.loc));
     if (js.length)
       record(
-        'g c の結果に別の言語が混ざる',
-        'NOTE',
-        `Rust の in_path の呼び出し元 ${rows.length} 件のうち ${js.length} 件が JS（例: ${js[0].loc}・${js[0].badge}）。深さ3で find などの短い名前を経由して広がる`,
+        'g c の結果に別の言語が混ざらない',
+        'FAIL',
+        `Rust の in_path の呼び出し元 ${rows.length} 件のうち ${js.length} 件が JS（例: ${js[0].loc}・${js[0].badge}）`,
       );
     return `${rows.length} 件`;
   });
@@ -456,6 +456,65 @@ async function s4Persist() {
   });
 }
 
+// ---- S-3 ----
+async function s3() {
+  scenario = 'S-3';
+  await check('親型が無い型で g t を押すと「見つからなかった」と出る（WslDistro）', async () => {
+    await openBySymbol('WslDistro');
+    await s.keys('gt');
+    await s.sleep(1000);
+    const note = (await s.text('#panel-note')) ?? '';
+    await shot('s3-empty');
+    if (!note.includes('親型は見つからなかった')) throw new Error(`説明: ${note}`);
+    return note.split('。')[0];
+  });
+  await check('trait を実装する型では親型が出る（SearchOpts → Default）', async () => {
+    await openBySymbol('SearchOpts');
+    await s.keys('gt');
+    await s.sleep(1000);
+    const t = (await s.text('#panel-list')) ?? '';
+    if (!t.includes('Default')) throw new Error(`一覧: ${t.slice(0, 200)}`);
+    return (await s.text('#panel-note'))?.split('·')[0].trim();
+  });
+}
+
+// ---- S-8（AI を使わない部分）----
+/** 起動前に、リポジトリに入っていたピン（＝未確認）を1つ置く。 */
+function seedPin() {
+  mkdirSync(join(proj, '.megane'), { recursive: true });
+  const pin = {
+    id: 'walk-seed-1',
+    path: 'src-tauri/src/fude.rs',
+    start_line: 48,
+    end_line: 48,
+    excerpt: 'fn in_path(',
+    memo: 'リポジトリに入っていたピン（ウォークスルー用）',
+    origin: 'user',
+    commit: null,
+    created: 0,
+  };
+  writeFileSync(join(proj, '.megane/pins.json'), JSON.stringify({ pins: [pin] }, null, 2));
+}
+async function s8() {
+  scenario = 'S-8';
+  await check('未確認のピンが選べない理由が、マウスを乗せずに見える', async () => {
+    await s.keys(KEY.Escape);
+    await s.keys('vh');
+    await s.sleep(800);
+    const r = await s.exec(() => {
+      const why = [...document.querySelectorAll('.handoff-why')].map((e) => e.innerText);
+      const visible = [...document.querySelectorAll('.handoff-why')].some((e) => e.offsetWidth > 0);
+      return { why, visible };
+    });
+    await shot('s8-handoff');
+    await s.keys(KEY.Escape);
+    await s.sleep(300);
+    if (!r.visible || !r.why.some((w) => w.includes('未確認')))
+      throw new Error(`理由の表示: ${JSON.stringify(r.why)}`);
+    return r.why[0].replace(/^\s*—\s*/, '');
+  });
+}
+
 // ---- S-10 ----
 async function s10() {
   scenario = 'S-10';
@@ -599,10 +658,13 @@ function report() {
 }
 
 try {
+  seedPin();
   await start();
   await s1();
   await s2();
+  await s3();
   await s4();
+  await s8();
   await s5();
   await s10();
   await s.close();

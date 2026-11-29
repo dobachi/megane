@@ -14,7 +14,7 @@ import {
 import { loadTheme, storeTheme, nextTheme, applyTheme, themeLabel } from './core/theme.js';
 import { createHistory } from './core/navhistory.js';
 import { buildTree, flattenTree, expandTo } from './core/tree.js';
-import { graphToRows } from './core/hierarchy.js';
+import { graphToRows, hierarchyNote } from './core/hierarchy.js';
 import { createEditor } from './features/editor.js';
 import { createChat } from './features/chat.js';
 import { openSettings } from './features/settings.js';
@@ -353,9 +353,12 @@ async function showHierarchy(direction) {
         onClick: r.path ? () => openLocation({ path: r.path, line: r.line, col: r.col }) : null,
       }),
     ),
-    `${rows.length} 件 · 構文推定は名前の一致によるもので、確信度は目安。${
-      minConfidence > 0 ? ' 定義がプロジェクトに無い呼び出しは省いた。' : ''
-    }${g.omitted ? ` 上限で省略 ${g.omitted} 件。` : ''}`,
+    hierarchyNote({
+      rows: rows.length,
+      direction,
+      droppedOutside: minConfidence > 0,
+      omitted: g.omitted ?? 0,
+    }),
   );
 }
 

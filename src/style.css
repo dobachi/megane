@@ -688,6 +688,10 @@ kbd {
 .tool-log li.ng {
   color: var(--warn);
 }
+.tool-log li.notice {
+  color: var(--warn);
+  white-space: normal;
+}
 .cite {
   height: auto;
   padding: 0 5px;
@@ -953,6 +957,9 @@ button:disabled {
   align-items: baseline;
   margin-top: 8px;
   font-size: 12px;
+}
+.handoff-why {
+  color: var(--warn);
 }
 .handoff-evidence {
   display: flex;

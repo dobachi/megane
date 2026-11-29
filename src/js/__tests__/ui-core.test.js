@@ -9,7 +9,7 @@ import {
 } from '../core/theme.js';
 import { createHistory } from '../core/navhistory.js';
 import { buildTree, flattenTree, expandTo } from '../core/tree.js';
-import { graphToRows, precisionLabel, locationText } from '../core/hierarchy.js';
+import { graphToRows, precisionLabel, locationText, hierarchyNote } from '../core/hierarchy.js';
 
 function memoryStorage(initial = {}) {
   const m = new Map(Object.entries(initial));
@@ -200,5 +200,21 @@ describe('hierarchy', () => {
   });
   it('行数の上限で打ち切る', () => {
     expect(graphToRows(graph, 'incoming', 2)).toHaveLength(2);
+  });
+});
+
+describe('hierarchyNote', () => {
+  it('起点だけのときは「見つからなかった」と書く（S-3）', () => {
+    expect(hierarchyNote({ rows: 1, direction: 'supertypes' })).toMatch(/^親型は見つからなかった/);
+    expect(hierarchyNote({ rows: 0, direction: 'subtypes' })).toMatch(/^子型は見つからなかった/);
+    expect(hierarchyNote({ rows: 1, direction: 'outgoing', droppedOutside: true })).toContain(
+      '省いている',
+    );
+  });
+  it('結果があるときは件数と省略を書く', () => {
+    const n = hierarchyNote({ rows: 5, direction: 'incoming', omitted: 3 });
+    expect(n).toMatch(/^5 件/);
+    expect(n).toContain('上限で省略 3 件');
+    expect(n).not.toContain('見つからなかった');
   });
 });

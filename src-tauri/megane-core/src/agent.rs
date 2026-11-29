@@ -94,6 +94,10 @@ pub enum UiEvent {
         ok: bool,
         summary: String,
     },
+    /// 利用者に知らせること（送信除外で添えなかった・落としたなど）。AI には送らない
+    Notice {
+        text: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -259,6 +263,15 @@ pub fn run_turn(
         conv.messages
             .push(json!({ "role": "system", "content": system_prompt() }));
     }
+    if let Some(p) = editor.and_then(|e| e.path.as_deref()) {
+        if ex.is_excluded(p) {
+            on_ui(UiEvent::Notice {
+                text: format!(
+                    "{p} は送信除外の対象なので、開いている位置と選択は AI に添えなかった"
+                ),
+            });
+        }
+    }
     let content = user_message(user_text, editor, ex, conv);
     conv.messages
         .push(json!({ "role": "user", "content": content }));
@@ -355,11 +368,12 @@ pub fn run_turn(
                     name: name.clone(),
                     arguments: args.clone(),
                 });
-                let res = reg
-                    .call(ctx, &name, &args)
-                    .and_then(|mut out| ex.sanitize(&mut out).map(|_| out));
+                let res = reg.call(ctx, &name, &args).and_then(|mut out| {
+                    let dropped = ex.sanitize(&mut out)?;
+                    Ok((out, dropped))
+                });
                 let (ok, summary, text) = match res {
-                    Ok(out) => {
+                    Ok((out, dropped)) => {
                         if let Some(rs) = out.get("content_ranges").and_then(Value::as_array) {
                             for r in rs {
                                 if let Ok(cr) = serde_json::from_value::<ContentRange>(r.clone()) {
@@ -376,7 +390,16 @@ pub fn run_turn(
                             s.truncate(cut);
                             s.push_str("…（長すぎるので切った。limit や範囲を絞って呼び直すこと）");
                         }
-                        (true, summarize(&name, &out), s)
+                        let mut sum = summarize(&name, &out);
+                        if dropped > 0 {
+                            sum.push_str(&format!("（送信除外で {dropped} 箇所を落とした）"));
+                            on_ui(UiEvent::Notice {
+                                text: format!(
+                                    "{name} の結果から、送信除外の対象を AI に渡さなかった（{dropped} 箇所）"
+                                ),
+                            });
+                        }
+                        (true, sum, s)
                     }
                     Err(e) => (
                         false,
@@ -598,6 +621,73 @@ mod tests {
             .to_string();
         assert!(tool_msg.contains("excluded"));
         assert!(!tool_msg.contains("SECRET"));
+    }
+
+    #[test]
+    fn exclusions_are_told_to_the_user() {
+        let (d, ctx) = project();
+        // 隠しファイルでない除外の対象（.env は検索に出ないので、検索から落ちる例にならない）
+        fs::write(d.path().join("secrets.yaml"), "token: SECRET=2\n").unwrap();
+        let reg = default_registry();
+        // 検索の結果から secrets.yaml が落ちたことと、開いているファイルが除外だったことを、画面に知らせる
+        let mut t = Script {
+            rounds: vec![
+                vec![call(
+                    0,
+                    Some("c1"),
+                    Some("search_text"),
+                    "{\"pattern\":\"SECRET\"}",
+                )],
+                vec![text("見つからない")],
+            ],
+            requests: vec![],
+        };
+        let mut conv = Conversation::default();
+        let ed = EditorContext {
+            path: Some(".env".into()),
+            ..Default::default()
+        };
+        let mut events = Vec::new();
+        run_turn(
+            &mut t,
+            &reg,
+            &ctx,
+            &Exclusion::default(),
+            "m",
+            &mut conv,
+            "秘密は？",
+            Some(&ed),
+            Limits::default(),
+            &mut |e| events.push(e),
+        )
+        .unwrap();
+        let notices: Vec<String> = events
+            .iter()
+            .filter_map(|e| match e {
+                UiEvent::Notice { text } => Some(text.clone()),
+                _ => None,
+            })
+            .collect();
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.contains(".env") && n.contains("添えなかった")),
+            "{notices:?}"
+        );
+        assert!(
+            notices
+                .iter()
+                .any(|n| n.contains("search_text") && n.contains("箇所")),
+            "{notices:?}"
+        );
+        assert!(events.iter().any(
+            |e| matches!(e, UiEvent::ToolEnd { summary, .. } if summary.contains("送信除外で"))
+        ));
+        let tool_msg = conv.messages.iter().find(|m| m["role"] == "tool").unwrap()["content"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        assert!(!tool_msg.contains("SECRET=2"));
     }
 
     #[test]

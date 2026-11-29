@@ -199,8 +199,12 @@ export function createChat({
       current.tools.append(
         el(d, 'li', { class: 'running' }, [`▸ ${e.name} ${JSON.stringify(e.arguments)}`]),
       );
+    // 送信除外など、利用者に知らせること（AI には送っていない）
+    if (e.type === 'notice')
+      current.tools.append(el(d, 'li', { class: 'notice' }, [`🔒 ${e.text}`]));
     if (e.type === 'tool_end') {
-      const li = current.tools.lastElementChild;
+      // 実行中の行に結果を書く（間に知らせの行が入ることがあるので、最後の行とは限らない）
+      const li = [...current.tools.querySelectorAll('li.running')].pop();
       if (li) {
         li.className = e.ok ? 'ok' : 'ng';
         li.append(el(d, 'span', { class: 'muted' }, [` → ${e.summary}`]));

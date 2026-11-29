@@ -65,3 +65,27 @@ export function graphToRows(graph, direction, maxRows = 500) {
   walk(graph.root, null, 0, new Set(), graph.root);
   return rows;
 }
+
+const DIRECTION_LABEL = {
+  incoming: '呼び出し元',
+  outgoing: '呼び出し先',
+  supertypes: '親型',
+  subtypes: '子型',
+};
+
+/**
+ * 階層の区画の下に出す説明。起点の1行しか無いときは「見つからなかった」と書く
+ * （空の一覧と、まだ出していない状態とを見分けられるように。WALKTHROUGH S-3）。
+ * @param {{rows: number, direction: string, droppedOutside?: boolean, omitted?: number}} o
+ */
+export function hierarchyNote({ rows, direction, droppedOutside = false, omitted = 0 }) {
+  const label = DIRECTION_LABEL[direction] ?? '関係';
+  if (rows <= 1) {
+    return `${label}は見つからなかった。構文推定（同じ言語の名前の一致）で探した範囲での結果。${
+      droppedOutside ? ' 定義がプロジェクトに無い呼び出しは省いている。' : ''
+    }`;
+  }
+  return `${rows} 件 · 構文推定は名前の一致によるもので、確信度は目安。${
+    droppedOutside ? ' 定義がプロジェクトに無い呼び出しは省いた。' : ''
+  }${omitted ? ` 上限で省略 ${omitted} 件。` : ''}`;
+}

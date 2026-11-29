@@ -45,7 +45,9 @@ export async function openHandoff({ invoke, target, status }) {
     c.type = 'checkbox';
     c.checked = Boolean(o.evidence);
     c.disabled = !o.evidence;
-    const lab = el(d, 'label', { class: 'handoff-check' }, [c, o.label]);
+    // 選べない理由は、ツールチップだけでなく行の中にも出す（マウスを乗せなくても分かるように。S-8）
+    const why = o.reason ? [el(d, 'span', { class: 'handoff-why' }, [` — ${o.reason}`])] : [];
+    const lab = el(d, 'label', { class: 'handoff-check' }, [c, o.label, ...why]);
     if (o.reason) lab.title = o.reason;
     if (!o.evidence) lab.classList.add('muted');
     return { c, o, lab };
