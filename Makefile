@@ -1,5 +1,5 @@
 .PHONY: help doctor setup dev build build-frontend test test-js test-rust lint lint-js lint-rust \
-        format format-js format-rust format-check docgate check walk release clean
+        format format-js format-rust format-check docgate check walk walk-ai release clean
 
 UNAME_S := $(shell uname -s)
 
@@ -19,6 +19,7 @@ help:
 	@echo "  make docgate      設計文書のゲート（出口判定つき）と検出器のテスト"
 	@echo "  make check        format-check + lint + test + フロントのビルド + docgate"
 	@echo "  make walk         ウォークスルーを自動で歩く（Linux。PROJECT=開くプロジェクト。docs/WALKTHROUGH-AUTO.md）"
+	@echo "  make walk-ai      AI を使うシナリオ（S-6〜S-9）を自動で歩く（OpenRouter に送信・費用あり）"
 
 doctor:
 	@missing=0; \
@@ -90,6 +91,20 @@ walk:
 	cd src-tauri && cargo build --release -p megane
 	@W=$$(tools/walk/env.sh up "$(PROJECT)") || exit 1; \
 	node tools/walk/walk.mjs "$$W"; r=$$?; \
+	tools/walk/env.sh stop "$$W"; \
+	echo "結果: $$W/report.md（スクリーンショットは $$W/shots/）"; \
+	exit $$r
+
+# AI を使うシナリオ（S-6〜S-9）。OpenRouter に送信し、費用がかかる（上限は OpenRouter 側で掛ける）。
+# キーは環境変数 OPENROUTER_API_KEY、無ければ ~/.config/megane/openrouter_key から読む（表示しない）
+walk-ai:
+	npm run build:frontend
+	cd src-tauri && cargo build --release -p megane
+	@key="$${OPENROUTER_API_KEY:-$$(cat "$$HOME/.config/megane/openrouter_key" 2>/dev/null)}"; \
+	if [ -z "$$key" ]; then echo "✗ OpenRouter のキーが無い（OPENROUTER_API_KEY か ~/.config/megane/openrouter_key）"; exit 1; fi; \
+	W=$$(OPENROUTER_API_KEY="$$key" tools/walk/env.sh up "$(PROJECT)") || exit 1; \
+	unset key; \
+	node tools/walk/walk.mjs "$$W" --ai; r=$$?; \
 	tools/walk/env.sh stop "$$W"; \
 	echo "結果: $$W/report.md（スクリーンショットは $$W/shots/）"; \
 	exit $$r

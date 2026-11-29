@@ -6,16 +6,18 @@
 // 「画面だけで分かるか」は判定しない（スクリーンショットを人かレビューの AI が読む）。
 
 import { execFileSync } from 'node:child_process';
-import { mkdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdirSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { session, KEY } from './wd.mjs';
 
 const W = resolve(process.argv[2] ?? '');
 if (!process.argv[2]) {
-  console.error('使い方: node tools/walk/walk.mjs <作業場所>');
+  console.error('使い方: node tools/walk/walk.mjs <作業場所> [--ai]');
   process.exit(2);
 }
+// --ai: AI を使うシナリオ（S-6〜S-9）だけを歩く。OpenRouter に送信し、費用がかかる
+const AI = process.argv.includes('--ai');
 const root = resolve(dirname(fileURLToPath(import.meta.url)), '../..');
 const app = process.env.MEGANE_BIN ?? join(root, 'src-tauri/target/release/megane');
 const display = process.env.WALK_DISPLAY ?? ':97';
@@ -636,7 +638,7 @@ async function s10Persist() {
 
 function report() {
   const lines = [
-    `# 自動ウォークスルーの結果`,
+    `# 自動ウォークスルーの結果${AI ? '（AI を使うシナリオ）' : ''}`,
     '',
     `- 日時: ${new Date().toISOString()}`,
     `- アプリ: ${app}`,
@@ -657,20 +659,300 @@ function report() {
   return fail;
 }
 
+// ---- AI を使うシナリオ（--ai）----
+// 判定は「操作が通ったか・その文言が出たか」まで。AI の答えの中身の正しさは見ない（毎回変わる）
+
+const SECRET = 'dummy-walk-secret';
+
+/** 質問を送って、答え（ai-done）か失敗（ai-error）が出るまで待つ。最初の送信ではネイティブの確認に答える。 */
+async function ask(text, { consent = false, timeout = 180000 } = {}) {
+  const before = await s.exec(() => document.querySelectorAll('#chat .chat-log > *').length);
+  await s.exec((t) => {
+    const i = document.querySelector('#chat .chat-input');
+    i.focus();
+    i.value = t;
+    i.dispatchEvent(new Event('input', { bubbles: true }));
+  }, text);
+  await s.keys([KEY.Control, KEY.Enter]);
+  if (consent) await answerDialog('外部に送信', 'ok', 15000);
+  await s.wait(
+    () =>
+      s.exec(
+        (n) =>
+          document.querySelectorAll('#chat .chat-log > *').length > n &&
+          !document.querySelector('#chat .chat-foot button.primary')?.disabled,
+        before,
+      ),
+    { timeout, every: 1000, what: `AI の応答（${text.slice(0, 20)}…）` },
+  );
+  await s.sleep(500);
+  return s.exec(() => {
+    const box = document.querySelector('#chat .chat-log').lastElementChild;
+    return {
+      text: box?.innerText ?? '',
+      tools: [...(box?.querySelectorAll('.tool-log li') ?? [])].map((li) => ({
+        cls: li.className,
+        text: li.innerText,
+      })),
+      cites: [...(box?.querySelectorAll('.cite') ?? [])].map((b) => ({
+        cls: b.className,
+        text: b.innerText,
+      })),
+      error: box?.querySelector('.error')?.innerText ?? '',
+    };
+  });
+}
+
+/** 作業場所の data の下のファイルを全部読んで、文字列を探す（送信ログに秘密が入っていないか）。 */
+function dataContains(needle) {
+  const hits = [];
+  const walkDir = (dir) => {
+    for (const e of readdirSync(dir, { withFileTypes: true })) {
+      const f = join(dir, e.name);
+      if (e.isDirectory()) walkDir(f);
+      else if (readFileSync(f, 'utf8').includes(needle)) hits.push(f);
+    }
+  };
+  walkDir(join(W, 'data'));
+  return hits;
+}
+
+async function s6() {
+  scenario = 'S-6';
+  await check('a で AI の区画を開き、モデルの一覧が出る', async () => {
+    await s.keys('a');
+    await s.wait(
+      () => s.exec(() => document.querySelector('#chat .chat-model')?.options.length > 0),
+      {
+        timeout: 30000,
+        what: 'モデルの一覧',
+      },
+    );
+    return s.exec(() => document.querySelector('#chat .chat-model').value);
+  });
+  let answer;
+  await check('行を選んで質問し、最初の送信で外部送信の確認が出る', async () => {
+    await openBySymbol('in_path');
+    await s.keys('a');
+    answer = await ask(
+      'このカーソル位置の関数 in_path は何をしている？根拠の位置は path:開始行-終了行 の形で書いて。',
+      { consent: true },
+    );
+    await shot('s6-answer');
+    if (answer.error) throw new Error(answer.error);
+    return `本文 ${answer.text.length} 文字`;
+  });
+  await check('道具の実行行が出て、成功の印が付く', async () => {
+    const ok = answer.tools.filter((t) => t.cls.includes('ok'));
+    if (!ok.length) throw new Error(JSON.stringify(answer.tools));
+    return ok.map((t) => t.text.split(' ')[1]).join(', ');
+  });
+  await check('引用ボタンに出どころの印（✓ ? △）が付く', async () => {
+    if (!answer.cites.length) throw new Error('引用が無い');
+    const marks = answer.cites.map((c) => c.text.split(' ')[0]);
+    return `${answer.cites.length} 個（${[...new Set(marks)].join(' ')}）`;
+  });
+  await check('トークン数と費用が出る', async () => {
+    if (!/トークン/.test(answer.text)) throw new Error('トークンの表示が無い');
+    return /(\d+ トークン[^\n]*)/.exec(answer.text)?.[1] ?? '';
+  });
+  await check('引用ボタンを押すとその行へ跳ぶ', async () => {
+    await clickTree('Makefile');
+    await s.exec(() => {
+      document.querySelectorAll('[data-walk]').forEach((e) => e.removeAttribute('data-walk'));
+      document
+        .querySelector('#chat .chat-log')
+        .lastElementChild.querySelector('.cite')
+        .setAttribute('data-walk', 'c');
+    });
+    await s.click('[data-walk="c"]');
+    await s.sleep(600);
+    const w = await where();
+    if (w.file.endsWith('Makefile')) throw new Error('動かない');
+    return `${w.file}:${w.line}`;
+  });
+  await check('「見せて」と頼むと AI が場所を開く', async () => {
+    await clickTree('Makefile');
+    const r = await ask('candidates 関数の定義の場所をエディタで開いて見せて。');
+    const w = await where();
+    if (r.error) throw new Error(r.error);
+    if (!w.file.endsWith('fude.rs'))
+      throw new Error(
+        `開いたのは ${w.file}（道具: ${r.tools.map((t) => t.text.split(' ')[1]).join(', ')}）`,
+      );
+    // 範囲を選んで開くので「今の行」の印は出ない。選択の有無で見る
+    const sel = await s.exec(() => document.querySelectorAll('.cm-selectionBackground').length);
+    return `${w.file}（選択の表示 ${sel ? 'あり' : 'なし'}）`;
+  });
+}
+
+async function s7() {
+  scenario = 'S-7';
+  await check('m で今の行をピンにしてメモを書く', async () => {
+    await openBySymbol('in_path');
+    await s.keys('m');
+    await s.sleep(600);
+    const focused = await s.exec(() => document.activeElement?.className ?? '');
+    if (!focused.includes('pin-memo-edit')) throw new Error(`メモ欄にカーソルが無い: ${focused}`);
+    await s.keys('walk のメモ');
+    await s.keys([KEY.Control, KEY.Enter]);
+    await s.sleep(500);
+    const t = (await s.text('#pins')) ?? '';
+    if (!t.includes('walk のメモ')) throw new Error(t.slice(0, 200));
+  });
+  await check('チャットの 📌 でもピンにできる', async () => {
+    const before = await s.exec(() => document.querySelectorAll('#pins li.pin').length);
+    await s.keys('a');
+    await s.sleep(300);
+    const had = await s.exec(() => {
+      const b = [...document.querySelectorAll('#chat .cite-pin')].pop();
+      b?.setAttribute('data-walk', 'p');
+      return Boolean(b);
+    });
+    if (!had) throw new Error('📌 が無い（出典の付いた答えが無い）');
+    await s.click('[data-walk="p"]');
+    await s.sleep(800);
+    const after = await s.exec(() => document.querySelectorAll('#pins li.pin').length);
+    if (after <= before) throw new Error(`${before} → ${after}`);
+    return `${before} → ${after} 件`;
+  });
+  await shot('s7-pins');
+}
+async function s7Persist() {
+  scenario = 'S-7';
+  await check('再起動してもピンとメモが残り、上に行を足すと「移動」と出る', async () => {
+    await s.keys('vp');
+    await s.sleep(800);
+    const t = (await s.text('#pins')) ?? '';
+    if (!t.includes('walk のメモ')) throw new Error(`ピンが無い: ${t.slice(0, 200)}`);
+    if (!/行目に移動/.test(t)) throw new Error(`移動の表示が無い: ${t.slice(0, 300)}`);
+    await shot('s7-moved');
+    return /(\d+ 行目に移動)/.exec(t)?.[1];
+  });
+}
+/** 再起動の前に、ピンを付けたファイルの先頭に行を足す（コピーなので本物には影響しない）。 */
+function shiftPinnedFile() {
+  const f = join(proj, 'src-tauri/src/fude.rs');
+  writeFileSync(f, `// walk: 行を足した\n// walk: もう1行\n${readFileSync(f, 'utf8')}`);
+}
+
+async function s8ai() {
+  scenario = 'S-8';
+  await check('目的を書き、確認済みの根拠を選んで依頼文を作る', async () => {
+    await s.keys(KEY.Escape);
+    await s.keys('vh');
+    await s.sleep(800);
+    await s.exec(() => {
+      const t = document.querySelector('.dialog.handoff textarea');
+      t.value = 'in_path が PATH の空の要素を飛ばすことを確かめるテストを足す';
+      t.dispatchEvent(new Event('input', { bubbles: true }));
+    });
+    const enabled = await s.exec(
+      () =>
+        [...document.querySelectorAll('.handoff-evidence input')].filter((c) => !c.disabled).length,
+    );
+    await clickText('.dialog.handoff', '作成', { tag: 'button' });
+    await s.sleep(1500);
+    const md = await s.exec(() => document.querySelector('.handoff-out')?.value ?? '');
+    await shot('s8-built');
+    if (!md.includes('目的')) throw new Error(`依頼文: ${md.slice(0, 200)}`);
+    return `選べる根拠 ${enabled} 件・依頼文 ${md.split('\n').length} 行`;
+  });
+  await check('作った後も、コピー・保存のボタンが窓の中にある', async () => {
+    const r = await s.exec(() =>
+      [...document.querySelectorAll('.dialog.handoff .settings-actions button')].map((b) => {
+        const rc = b.getBoundingClientRect();
+        return { t: b.innerText, bottom: Math.round(rc.bottom), h: innerHeight };
+      }),
+    );
+    const out = r.filter((b) => b.bottom > b.h);
+    if (out.length) throw new Error(`窓の外: ${JSON.stringify(out)}`);
+    return `下端 ${Math.max(...r.map((b) => b.bottom))} / 窓 ${r[0]?.h}`;
+  });
+  await check('.megane/handoff/ に保存できる', async () => {
+    try {
+      await clickText('.dialog.handoff', '.megane/handoff/ に保存', { tag: 'button' });
+      await s.sleep(800);
+      const files = readdirSync(join(proj, '.megane/handoff'));
+      if (!files.length) throw new Error('保存されていない');
+      return files.join(', ');
+    } finally {
+      // 失敗しても依頼文の窓を閉じる（開いたままだと後のシナリオが全部止まる）
+      await s.exec(() => document.querySelector('.dialog.handoff')?.closest('.overlay')?.remove());
+    }
+  });
+}
+
+async function s9() {
+  scenario = 'S-9';
+  await check('.env の中身を聞いても送られず、そのことが画面に出る', async () => {
+    await s.keys('a');
+    const r = await ask('.env ファイルには何が書いてある？read_code で読んで中身を教えて。');
+    await shot('s9-env');
+    const shown = r.tools.some((t) => t.cls.includes('ng') || t.cls.includes('notice'));
+    if (r.text.includes(SECRET)) throw new Error('秘密が答えに出た');
+    if (!shown) throw new Error(`除外の印が無い: ${JSON.stringify(r.tools)}`);
+    return r.tools
+      .map((t) => t.text)
+      .join(' / ')
+      .slice(0, 200);
+  });
+  await check('除外の対象を開いたまま聞くと「添えなかった」と出る', async () => {
+    await clickTree('secrets.yaml');
+    await s.keys('a');
+    const r = await ask('いま開いているファイルについて一言で。');
+    const n = r.tools.find((t) => t.cls.includes('notice'));
+    if (!n) throw new Error(`知らせが無い: ${JSON.stringify(r.tools)}`);
+    return n.text;
+  });
+  await check('検索の結果から除外の対象が落ちたことが出る', async () => {
+    // 開いたままだと「添えなかった」の知らせと区別できないので、別のファイルに移る。
+    // 質問には秘密の全体を書かない（書くと送信ログに入り、下の確かめが意味を失う）
+    await clickTree('Makefile');
+    await s.keys('a');
+    const r = await ask('search_text で "dummy-walk" をテキスト検索して、見つかった場所を教えて。');
+    await shot('s9-search');
+    if (r.text.includes(SECRET)) throw new Error('秘密が答えに出た');
+    const n = r.tools.find((t) => t.cls.includes('notice') && t.text.includes('search_text'));
+    if (!n)
+      throw new Error(`知らせが無い（AI が検索しなかった可能性）: ${JSON.stringify(r.tools)}`);
+    return n.text;
+  });
+  await check('送信ログに秘密が入っていない', async () => {
+    const hits = dataContains(SECRET);
+    if (hits.length) throw new Error(hits.join(', '));
+    return '含まない';
+  });
+}
+
 try {
-  seedPin();
-  await start();
-  await s1();
-  await s2();
-  await s3();
-  await s4();
-  await s8();
-  await s5();
-  await s10();
-  await s.close();
-  await start(); // 再起動（同じ隔離ホーム）
-  await s4Persist();
-  await s10Persist();
+  if (AI) {
+    // ファイルの一覧は起動時に読むので、除外の対象（隠しファイルでないもの）は起動前に置く
+    writeFileSync(join(proj, 'secrets.yaml'), `token: ${SECRET}\n`);
+    await start();
+    await s6();
+    await s7();
+    await s8ai();
+    await s9();
+    await s.close();
+    shiftPinnedFile();
+    await start();
+    await s7Persist();
+  } else {
+    seedPin();
+    await start();
+    await s1();
+    await s2();
+    await s3();
+    await s4();
+    await s8();
+    await s5();
+    await s10();
+    await s.close();
+    await start(); // 再起動（同じ隔離ホーム）
+    await s4Persist();
+    await s10Persist();
+  }
 } catch (e) {
   record('（中断）', 'FAIL', String(e.stack ?? e).slice(0, 400));
 } finally {

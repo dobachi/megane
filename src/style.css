@@ -916,12 +916,15 @@ button:disabled {
 .dialog.handoff {
   width: 760px;
   max-width: calc(100vw - 32px);
-  max-height: calc(100vh - 60px);
+  /* .overlay の上の余白（90px）と下の余白を引く。超えると下のボタンが窓の外に出る */
+  max-height: calc(100vh - 90px - 16px);
   display: flex;
   flex-direction: column;
   padding-bottom: 14px;
 }
 .handoff-body {
+  flex: 1 1 auto;
+  min-height: 0; /* これが無いと中身の高さまで伸び、スクロールせずにボタンを押し出す */
   overflow: auto;
   padding: 0 16px;
 }
