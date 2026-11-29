@@ -3,7 +3,7 @@ members = [".", "megane-core"]
 
 [package]
 name = "megane"
-version = "0.1.3"
+version = "0.1.4"
 description = "Megane - AI と一緒にコードを読むための軽量ワークベンチ"
 authors = ["dobachi"]
 edition = "2021"
